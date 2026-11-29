@@ -117,19 +117,30 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Install Tesseract (for the OCR readability tests)
+      - name: Install Tesseract and LibreOffice (OCR + Office conversions)
         continue-on-error: true
-        run: choco install tesseract -y --no-progress
+        run: |
+          choco install tesseract -y --no-progress
+          choco install libreoffice-fresh -y --no-progress
+          if (Test-Path "C:\Program Files\LibreOffice\program\soffice.exe") { "LibreOffice installed" }
       - name: Install dependencies
-        run: python -m pip install -r requirements-dev.txt
-      - name: Tests
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pip install --no-deps -r requirements-argos.txt
+      - name: Tests (all 5 tools)
+        timeout-minutes: 60
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -q -rs
+        run: python -m pytest -q -rs --durations=15
       - name: Build ScanPress.exe (one file, windowed, icon)
         run: |
           python tools/make_icon.py
           python -m PyInstaller --noconfirm --clean ScanPress.spec
+      - name: Check the exe bundles every tool
+        run: |
+          $p = Start-Process -FilePath dist\ScanPress.exe -ArgumentList '--check-tools','--log','dist\tools.log' -Wait -PassThru
+          Get-Content dist\tools.log
+          if ($p.ExitCode -ne 0) { throw "tool check failed with exit code $($p.ExitCode)" }
       - name: Self-test the packaged exe
         run: |
           $p = Start-Process -FilePath dist\ScanPress.exe -ArgumentList '--selftest','--log','dist\selftest.log' -Wait -PassThru

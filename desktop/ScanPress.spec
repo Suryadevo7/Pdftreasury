@@ -5,10 +5,13 @@ import sys
 
 block_cipher = None
 
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
 EXCLUDES = [
-    # big things we never use
-    "tkinter", "matplotlib", "scipy", "skimage", "pandas", "IPython", "pytest",
-    "pymupdf4llm", "pymupdf_layout", "onnxruntime",
+    # big things we never use (argostranslate's optional stanza/spacy pull in PyTorch)
+    "tkinter", "matplotlib", "scipy", "skimage", "IPython", "pytest",
+    "torch", "stanza", "spacy", "thinc", "minisbd", "onnxruntime", "tensorflow",
+    "pymupdf4llm", "pymupdf_layout",
     "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick",
     "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtQuickWidgets", "PySide6.Qt3DCore",
     "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtMultimedia",
@@ -21,8 +24,16 @@ a = Analysis(
     ["scanpress.py"],
     pathex=["."],
     binaries=[],
-    datas=[("assets/scanpress.png", "assets"), ("assets/scanpress.ico", "assets")],
-    hiddenimports=["pillow_heif", "pytesseract"],
+    datas=[("assets/scanpress.png", "assets"), ("assets/scanpress.ico", "assets"),
+           ("assets/fonts", "assets/fonts")]           # bundled Noto fonts (OFL) for translation
+          + collect_data_files("lingua")               # language models
+          + collect_data_files("docx") + collect_data_files("pptx")     # default templates
+          + collect_data_files("pdf2docx") + collect_data_files("argostranslate"),
+    hiddenimports=["pillow_heif", "pytesseract", "watchdog.observers", "watchdog.observers.polling",
+                   "lingua", "argostranslate", "ctranslate2", "sentencepiece", "sacremoses",
+                   "pdf2docx", "pdfplumber", "camelot", "docx", "openpyxl", "pptx", "markdown", "mammoth",
+                   "fontTools"]
+                  + collect_submodules("keyring.backends") + collect_submodules("app"),
     hookspath=[],
     runtime_hooks=[],
     excludes=EXCLUDES,
@@ -30,6 +41,19 @@ a = Analysis(
 )
 # Drop payload we never load: PyMuPDF's AI layout models and Qt Quick/QML/PDF
 # libraries (plus the plugins that would pull them in).
+# lingua 1.x: keep only the language models ScanPress offers
+sys.path.insert(0, ".")
+from app.core.translate.languages import LANGS
+KEEP_LANG = {l.code for l in LANGS}
+
+
+def _lang_model_ok(name):
+    parts = name.replace("\\", "/").split("/")
+    if len(parts) > 2 and parts[0] == "lingua" and parts[1] == "language-models":
+        return parts[2] in KEEP_LANG
+    return True
+
+
 DROP = ("pymupdf/layout/", "Qt6Quick", "Qt6Qml", "Qt6Pdf", "VirtualKeyboard",
         "virtualkeyboard", "qtquick", "Qt6WebEngine", "Qt6Network", "libqtvirtualkeyboard")
 
@@ -40,7 +64,7 @@ def _keep(entry):
 
 
 a.binaries = [b for b in a.binaries if _keep(b)]
-a.datas = [d for d in a.datas if _keep(d)]
+a.datas = [d for d in a.datas if _keep(d) and _lang_model_ok(d[0])]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 

@@ -7,7 +7,7 @@ import sys
 
 def main() -> int:
     argv = sys.argv[1:]
-    if any(a in argv for a in ("--cli", "--selftest", "-h", "--help")):
+    if any(a in argv for a in ("--cli", "--selftest", "--check-tools", "-h", "--help")):
         from .cli import run_cli
         return run_cli(argv)
     from .ui.main_window import run_gui

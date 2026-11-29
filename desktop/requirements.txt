@@ -1,9 +1,32 @@
-# Runtime
+# ---- core / scanning -------------------------------------------------------
 PySide6-Essentials>=6.6
-PyMuPDF>=1.24
+PyMuPDF>=1.26.7
 opencv-python-headless>=4.9   # headless: avoids a Qt clash with PySide6
 Pillow>=10.0
 numpy>=1.26
 pikepdf>=8.0
 pillow-heif>=0.16             # HEIC/HEIF phone photos
-pytesseract>=0.3.10           # optional OCR check (needs the Tesseract program)
+pytesseract>=0.3.10           # OCR (needs the Tesseract program)
+watchdog>=4.0                 # Scan & Compress: watch a folder
+# ---- convert ---------------------------------------------------------------
+python-docx>=1.1
+openpyxl>=3.1
+python-pptx>=1.0
+markdown>=3.5
+mammoth>=1.8
+pdf2docx>=0.5.8
+pdfplumber>=0.11
+camelot-py>=1.0               # table fallback for PDF -> Excel
+fonttools>=4.40
+# ---- translate -------------------------------------------------------------
+# lingua 1.x keeps one model folder per language, so the .exe bundles only the
+# ~40 languages ScanPress offers (~30 MB); 2.x compiles all 75 into one 300 MB
+# binary. 1.x supports Python <= 3.12; on 3.13+ 2.x is used (same API).
+lingua-language-detector>=1.3.4,<2 ; python_version < "3.13"
+regex<2024 ; python_version < "3.13"
+lingua-language-detector>=2.1 ; python_version >= "3.13"
+keyring>=25                   # API keys in the OS credential store
+ctranslate2>=4.0,<5           # Argos Translate runtime (see requirements-argos.txt)
+sentencepiece>=0.2,<0.3
+sacremoses>=0.0.53,<0.2
+packaging

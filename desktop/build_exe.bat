@@ -19,6 +19,7 @@ set "VPY=.venv\Scripts\python.exe"
 echo [2/5] Installing dependencies...
 "%VPY%" -m pip install --upgrade pip || goto :fail
 "%VPY%" -m pip install -r requirements-dev.txt || goto :fail
+"%VPY%" -m pip install --no-deps -r requirements-argos.txt || goto :fail
 
 echo [3/5] Running tests...
 "%VPY%" -m pytest -q || goto :fail

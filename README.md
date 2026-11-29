@@ -1,7 +1,10 @@
 # PDF Treasury: ScanPress
 
-Turn PDFs and phone photos into clean **scanned** PDFs, then shrink them to a target size
-(100 KB by default) while keeping the text readable.
+Every PDF tool in one app. The desktop app has a Home screen with five tools:
+**Compress PDF**, **PDF Tools** (merge / split), **Scan & Compress** (book mode, unlimited pages),
+**Convert** (any format ↔ any format) and **Translate** (keeps the layout; Hindi, Tamil and 30+
+languages). The Android app covers Scan & Compress. Full tool guides are in
+[desktop/README.md](desktop/README.md).
 
 | | Windows desktop | Android |
 |---|---|---|

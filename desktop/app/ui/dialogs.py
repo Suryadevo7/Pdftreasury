@@ -22,25 +22,29 @@ from .qt_utils import TaskManager, human_size, np_to_pixmap
 
 # --------------------------------------------------------------------------
 class SettingsDialog(QDialog):
+    """One settings screen for every tool."""
+
     def __init__(self, settings: Settings, parent=None):
         super().__init__(parent)
+        from PySide6.QtWidgets import QTabWidget
         self.setWindowTitle("ScanPress Settings")
         self.s = settings
-        form = QFormLayout()
+        tabs = QTabWidget()
 
+        # ---- general ----
+        g = QWidget()
+        form = QFormLayout(g)
         self.target = QDoubleSpinBox()
         self.target.setRange(10, 100000)
         self.target.setDecimals(0)
         self.target.setSuffix(" KB")
         self.target.setValue(settings.target_kb)
-        form.addRow("Target size (per file):", self.target)
-
+        form.addRow("Default target size:", self.target)
         self.mode = QComboBox()
         for m in ScanMode:
             self.mode.addItem(m.label, m.value)
         self.mode.setCurrentIndex(list(ScanMode).index(settings.mode))
         form.addRow("Default scan mode:", self.mode)
-
         self.min_dpi = QSpinBox()
         self.min_dpi.setRange(150, 300)
         self.min_dpi.setSingleStep(25)
@@ -48,43 +52,95 @@ class SettingsDialog(QDialog):
         self.min_dpi.setValue(settings.min_dpi)
         self.min_dpi.setToolTip("Never goes below 150 DPI - that is the readability floor.")
         form.addRow("Minimum DPI:", self.min_dpi)
-
-        row = QHBoxLayout()
-        self.out = QLineEdit(settings.output_folder)
-        self.out.setPlaceholderText("Same folder as the original file")
-        browse = QPushButton("Browse…")
-        browse.clicked.connect(self._browse)
-        row.addWidget(self.out, 1)
-        row.addWidget(browse)
-        w = QWidget()
-        w.setLayout(row)
-        row.setContentsMargins(0, 0, 0, 0)
-        form.addRow("Output folder:", w)
-
-        self.ocr = QCheckBox("Check readability with OCR (needs Tesseract)")
+        self.out = self._path_row(form, "Output folder:", settings.output_folder,
+                                  "Same folder as the original file", folder=True)
+        self.ocr = QCheckBox("Check readability with OCR after scanning (needs Tesseract)")
         self.ocr.setChecked(settings.ocr_check)
         form.addRow("", self.ocr)
         self.corners = QCheckBox("Let me adjust document corners when adding photos")
         self.corners.setChecked(settings.confirm_corners)
         form.addRow("", self.corners)
-        self.jbig2 = QCheckBox("Use JBIG2 for B&W pages (lossless, smaller than CCITT G4)")
+        self.jbig2 = QCheckBox("Use JBIG2 for B&&W pages (lossless, smaller than CCITT G4)")
         self.jbig2.setChecked(settings.use_jbig2)
         form.addRow("", self.jbig2)
         self.jpx = QCheckBox("Try JPEG2000 for gray/color pages when smaller")
         self.jpx.setChecked(settings.use_jpeg2000)
         form.addRow("", self.jpx)
+        tabs.addTab(g, "General")
+
+        # ---- translation ----
+        t = QWidget()
+        tf = QFormLayout(t)
+        self.engine = QComboBox()
+        for key, label in (("argos", "Offline - Argos Translate (free, default)"),
+                           ("google", "Online - Google Cloud Translation (API key)"),
+                           ("deepl", "Online - DeepL (API key)")):
+            self.engine.addItem(label, key)
+        self.engine.setCurrentIndex(max(0, self.engine.findData(settings.translate_engine)))
+        tf.addRow("Engine:", self.engine)
+        from ..core.translate import engines
+        ok, why = engines.secure_keyring_available()
+        self.keys = {}
+        for key, label in (("google", "Google API key:"), ("deepl", "DeepL API key:")):
+            e = QLineEdit()
+            e.setEchoMode(QLineEdit.EchoMode.Password)
+            e.setPlaceholderText("saved in your system's credential store" if engines.load_api_key(key)
+                                 else "paste your key")
+            e.setEnabled(ok)
+            self.keys[key] = e
+            tf.addRow(label, e)
+        note = QLabel("Keys are stored in the operating system's credential store (Windows Credential Manager / "
+                      "macOS Keychain / Secret Service), never in a plain-text file." if ok else
+                      f"⚠ {why} - API keys can't be saved securely, so online engines are unavailable.")
+        note.setWordWrap(True)
+        tf.addRow("", note)
+        tabs.addTab(t, "Translation")
+
+        # ---- programs ----
+        pth = QWidget()
+        pf = QFormLayout(pth)
+        from ..core.convert import office
+        from ..core.quality import tesseract_available
+        self.lo = self._path_row(pf, "LibreOffice (soffice):", settings.libreoffice_path,
+                                 "auto-detected" if office.available() else "not found - install it or browse to soffice")
+        self.tess = self._path_row(pf, "Tesseract OCR:", settings.tesseract_path,
+                                   "auto-detected" if tesseract_available() else "not found - install it or browse to tesseract")
+        links = QLabel(f"<a href='{office.INSTALL_URL}'>Get LibreOffice</a> · "
+                       "<a href='https://github.com/UB-Mannheim/tesseract/wiki'>Get Tesseract</a> "
+                       "(tick the Hindi/Tamil/... language data when installing)")
+        links.setOpenExternalLinks(True)
+        pf.addRow("", links)
+        tabs.addTab(pth, "Programs")
 
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
-        lay.addLayout(form)
+        lay.addWidget(tabs)
         lay.addWidget(bb)
+        self.resize(620, 460)
 
-    def _browse(self):
-        d = QFileDialog.getExistingDirectory(self, "Output folder", self.out.text())
-        if d:
-            self.out.setText(d)
+    def _path_row(self, form, label, value, placeholder, folder=False) -> QLineEdit:
+        row = QHBoxLayout()
+        e = QLineEdit(value)
+        e.setPlaceholderText(placeholder)
+        b = QPushButton("Browse…")
+
+        def browse():
+            if folder:
+                d = QFileDialog.getExistingDirectory(self, label, e.text())
+            else:
+                d, _ = QFileDialog.getOpenFileName(self, label, e.text())
+            if d:
+                e.setText(d)
+        b.clicked.connect(browse)
+        row.addWidget(e, 1)
+        row.addWidget(b)
+        row.setContentsMargins(0, 0, 0, 0)
+        w = QWidget()
+        w.setLayout(row)
+        form.addRow(label, w)
+        return e
 
     def apply(self) -> Settings:
         s = self.s
@@ -96,6 +152,17 @@ class SettingsDialog(QDialog):
         s.confirm_corners = self.corners.isChecked()
         s.use_jbig2 = self.jbig2.isChecked()
         s.use_jpeg2000 = self.jpx.isChecked()
+        s.translate_engine = self.engine.currentData()
+        s.libreoffice_path = self.lo.text().strip()
+        s.tesseract_path = self.tess.text().strip()
+        from ..core.translate import engines
+        for key, e in self.keys.items():
+            if e.text().strip():
+                try:
+                    engines.save_api_key(key, e.text().strip())
+                except Exception as ex:
+                    QMessageBox.warning(self, "API key", str(ex))
+        s.apply_paths()
         return s
 
 

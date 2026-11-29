@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, fields
+import time
+from dataclasses import asdict, dataclass, field, fields
 
 from .compressor import CompressSettings
 from .scanner import ScanMode
@@ -30,6 +31,13 @@ class Settings:
     confirm_corners: bool = True       # show the corner editor for photos on import
     use_jbig2: bool = True
     use_jpeg2000: bool = True
+    # tools
+    translate_engine: str = "argos"    # argos | google | deepl (keys live in the OS keyring)
+    libreoffice_path: str = ""         # "" = auto-detect
+    tesseract_path: str = ""           # "" = auto-detect
+    budget: str = "total"              # book mode: total | per_page
+    recent: list = field(default_factory=list)   # [{"path", "tool", "time"}]
+    last_session: str = ""
 
     # ---- derived -------------------------------------------------------
     @property
@@ -46,6 +54,19 @@ class Settings:
             try_jbig2=self.use_jbig2,
             try_jpeg2000=self.use_jpeg2000,
         )
+
+    def add_recent(self, path: str, tool: str) -> None:
+        self.recent = [r for r in self.recent if r.get("path") != path]
+        self.recent.insert(0, {"path": path, "tool": tool, "time": time.time()})
+        del self.recent[15:]
+        self.save()
+
+    def apply_paths(self) -> None:
+        """Tell the engines about user-configured program paths."""
+        from .core.convert import office
+        from .core import quality
+        office.set_path(self.libreoffice_path or None)
+        quality.set_tesseract_path(self.tesseract_path or None)
 
     # ---- persistence ---------------------------------------------------
     @classmethod

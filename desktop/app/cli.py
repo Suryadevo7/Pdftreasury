@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import tempfile
 import time
@@ -43,12 +44,15 @@ def run_cli(argv: list[str]) -> int:
     ap.add_argument("--save-smallest", action="store_true",
                     help="if the target can't be met, save the smallest readable file anyway")
     ap.add_argument("--selftest", action="store_true", help="generate samples, process them, exit 0 on success")
+    ap.add_argument("--check-tools", action="store_true", help="run every tool's engine once (packaged-app check)")
     ap.add_argument("--log", default=None, help="also write messages to this file")
     args, _ = ap.parse_known_args(argv)
     log = _log_to(args.log)
 
     if args.selftest:
         return selftest(log)
+    if args.check_tools:
+        return check_tools(log)
 
     s = Settings.load()
     if args.target:
@@ -102,3 +106,104 @@ def selftest(log=print) -> int:
                 f"{job.result.summary()} {'; '.join(job.warnings)}")
     log("SELFTEST", "PASSED" if ok else "FAILED")
     return 0 if ok else 1
+
+
+def check_tools(log=print) -> int:
+    """Run the engine of each of the 5 tools once (used to verify a built .exe:
+    proves fonts, models, converters and worker processes are all bundled)."""
+    import traceback
+
+    import pymupdf
+
+    from . import samples
+    log(f"ScanPress {APP_VERSION} tool check")
+    results = {}
+
+    def step(name, fn):
+        t = time.time()
+        try:
+            info = fn()
+            results[name] = True
+            log(f"PASS {name}: {info} ({time.time() - t:.1f}s)")
+        except Exception as e:
+            results[name] = False
+            log(f"FAIL {name}: {type(e).__name__}: {e}")
+            log(traceback.format_exc())
+
+    with tempfile.TemporaryDirectory() as td:
+        j = lambda *a: os.path.join(td, *a)
+        text = samples.make_text_pdf(j("text.pdf"), 3)
+        photo = samples.make_photo_pdf(j("photo.pdf"))
+
+        def compress():
+            from .core.pdfcompress import compress_pdf
+            r = compress_pdf(photo, dpi=150, quality=65)
+            assert r.ok and r.size < os.path.getsize(photo) / 10
+            return f"{r.original_size // 1024} KB -> {r.size // 1024} KB"
+        step("Compress PDF", compress)
+
+        def pdftools():
+            from .core import pdfops
+            data = pdfops.merge([pdfops.PageRef(text, 2), pdfops.PageRef(photo, 0), pdfops.PageRef(text, 0)])
+            with pymupdf.open(stream=data, filetype="pdf") as d:
+                assert d.page_count == 3
+            files = pdfops.split(text, "ranges", j("parts"), ranges="1-2,3")
+            assert len(files) == 2
+            return "merge 3 pages, split into 2"
+        step("PDF Tools", pdftools)
+
+        def scan():
+            from .core.book import BookSession
+            s = BookSession.create(j("book"))
+            s.add_files([text])
+            s.add_files([samples.make_phone_photo(j("phone.jpg"))[0]])
+            r = s.finish(target_kb=300, processes=2)      # exercises the worker processes
+            with pymupdf.open(stream=r.data, filetype="pdf") as d:
+                assert d.page_count == 4
+            return f"4-page book, {r.size // 1024} KB, {r.summary()}"
+        step("Scan & Compress", scan)
+
+        def convert():
+            from .core import convert as cv
+            from .core.convert import office
+            docx_p = samples.make_docx(j("r.docx"))
+            outs = [cv.convert(docx_p, "xlsx", td).output, cv.convert(text, "docx", td).output,
+                    cv.convert(samples.make_text_files(td)["md"], "pdf", td).output]
+            if office.available():
+                outs.append(cv.convert(docx_p, "pdf", td).output)
+            return f"{len(outs)} conversions ok; LibreOffice {'found' if office.available() else 'not installed'}"
+        step("Convert", convert)
+
+        def translate():
+            from .core import fonts
+            from .core import translate as T
+            assert fonts.available(), "bundled fonts missing"
+            d = T.detect("बजट को प्रबंधक ने मंजूरी दे दी है।")
+            assert d.code == "hi", d
+            info = f"detected {d.label}"
+            try:
+                e = T.ArgosEngine()
+                e.ensure_packages("en", "hi")
+                out = e.translate(["The budget was approved."], "en", "hi")[0]
+                assert any("\u0900" <= c <= "\u097f" for c in out)
+                info += f"; offline EN->HI: {out}"
+            except Exception as ex:
+                info += f"; offline pack not downloadable here ({type(ex).__name__})"
+            r = T.translate(T.TranslateJob(None, "hi", "en", text="Hello"), _EchoEngine())
+            assert r.text
+            return info
+        step("Translate", translate)
+
+    ok = all(results.values())
+    log("TOOL CHECK", "PASSED" if ok else "FAILED")
+    return 0 if ok else 1
+
+
+class _EchoEngine:
+    key = "echo"
+
+    def supports(self, src, tgt):
+        return True
+
+    def translate(self, texts, src, tgt, progress=None, cancel=None, cache=None):
+        return list(texts)

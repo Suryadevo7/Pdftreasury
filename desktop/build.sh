@@ -7,6 +7,7 @@ PY=${PYTHON:-python3}
 [ -x .venv/bin/python ] || "$PY" -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
 .venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pip install --no-deps -r requirements-argos.txt
 QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-offscreen} .venv/bin/python -m pytest -q
 .venv/bin/python tools/make_icon.py
 .venv/bin/python -m PyInstaller --noconfirm --clean ScanPress.spec

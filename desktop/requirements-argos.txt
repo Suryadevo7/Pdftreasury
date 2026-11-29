@@ -1,0 +1,5 @@
+# Install with:  pip install --no-deps -r requirements-argos.txt
+# argostranslate declares stanza/spacy (PyTorch, hundreds of MB) as hard
+# dependencies but ScanPress never uses them - it gives Argos its own light
+# sentence splitter - so it is installed without its dependency list.
+argostranslate>=1.10
