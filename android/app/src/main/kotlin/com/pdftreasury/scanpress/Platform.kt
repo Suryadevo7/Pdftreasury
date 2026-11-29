@@ -51,7 +51,58 @@ class AppSettings(ctx: Context) {
         get() = p.getBoolean("jbig2", true)
         set(v) = p.edit().putBoolean("jbig2", v).apply()
 
+    var budgetPerPage: Boolean
+        get() = p.getBoolean("per_page", false)
+        set(v) = p.edit().putBoolean("per_page", v).apply()
+    var translateEngine: String
+        get() = p.getString("engine", "mlkit") ?: "mlkit"
+        set(v) = p.edit().putString("engine", v).apply()
+    var lastBook: String?
+        get() = p.getString("last_book", null)
+        set(v) = p.edit().putString("last_book", v).apply()
+
+    /** Recent output files: (display name, uri, tool, time). */
+    data class Recent(val name: String, val uri: String, val tool: String, val time: Long)
+
+    var recent: List<Recent>
+        get() = runCatching {
+            val a = org.json.JSONArray(p.getString("recent", "[]"))
+            (0 until a.length()).map { a.getJSONObject(it).let { o -> Recent(o.getString("name"), o.getString("uri"), o.getString("tool"), o.getLong("time")) } }
+        }.getOrDefault(emptyList())
+        set(v) {
+            val a = org.json.JSONArray()
+            v.take(15).forEach { r -> a.put(org.json.JSONObject().put("name", r.name).put("uri", r.uri).put("tool", r.tool).put("time", r.time)) }
+            p.edit().putString("recent", a.toString()).apply()
+        }
+
+    fun addRecent(name: String, uri: Uri, tool: String) {
+        recent = listOf(Recent(name, uri.toString(), tool, System.currentTimeMillis())) + recent.filter { it.uri != uri.toString() }
+    }
+
     fun compressSettings() = CompressSettings(targetKb = targetKb.toDouble(), minDpi = minDpi, useJbig2 = useJbig2)
+}
+
+/** Local copies of picked/shared files (grants can expire; libraries want files). */
+object Files {
+    fun copyToCache(ctx: Context, uri: Uri, sub: String = "inbox"): File {
+        if (uri.scheme == "file") return File(uri.path!!)
+        val name = Inputs.displayName(ctx, uri).replace('/', '_').ifBlank { "file" }
+        val dir = File(ctx.cacheDir, "$sub/${System.nanoTime()}").apply { mkdirs() }
+        val f = File(dir, name)
+        ctx.contentResolver.openInputStream(uri)!!.use { inp -> f.outputStream().use { inp.copyTo(it) } }
+        return f
+    }
+
+    fun work(ctx: Context, name: String): File = File(ctx.cacheDir, "work/${System.nanoTime()}").apply { mkdirs() }.let { File(it, name) }
+
+    fun mime(name: String): String = when (name.substringAfterLast('.').lowercase()) {
+        "pdf" -> "application/pdf"; "zip" -> "application/zip"; "txt" -> "text/plain"; "md" -> "text/markdown"
+        "html", "htm" -> "text/html"; "csv" -> "text/csv"; "jpg", "jpeg" -> "image/jpeg"; "png" -> "image/png"; "webp" -> "image/webp"
+        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        else -> "application/octet-stream"
+    }
 }
 
 object Inputs {
@@ -177,8 +228,9 @@ object Inputs {
 }
 
 /** Render pages of an in-memory PDF (written to a cache file for PdfRenderer). */
-class PdfBytesRenderer(ctx: Context, data: ByteArray) : AutoCloseable {
-    private val file = File.createTempFile("render", ".pdf", ctx.cacheDir).apply { writeBytes(data) }
+class PdfBytesRenderer(private val file: File, private val owned: Boolean = false) : AutoCloseable {
+    constructor(ctx: Context, data: ByteArray) : this(File.createTempFile("render", ".pdf", ctx.cacheDir).apply { writeBytes(data) }, true)
+
     private val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     private val renderer = PdfRenderer(fd)
     val pageCount: Int get() = renderer.pageCount
@@ -198,7 +250,7 @@ class PdfBytesRenderer(ctx: Context, data: ByteArray) : AutoCloseable {
     override fun close() {
         runCatching { renderer.close() }
         runCatching { fd.close() }
-        file.delete()
+        if (owned) file.delete()
     }
 }
 
@@ -211,11 +263,13 @@ object Ocr {
 object Output {
     /** Save into Downloads/ScanPress (Android 10+) or the app's documents folder.
      *  Returns (content uri to open/share, human readable location). */
-    fun save(ctx: Context, name: String, data: ByteArray): Pair<Uri, String> {
+    fun saveFile(ctx: Context, file: File, name: String = file.name): Pair<Uri, String> = save(ctx, name, file.readBytes(), Files.mime(name))
+
+    fun save(ctx: Context, name: String, data: ByteArray, mime: String = "application/pdf"): Pair<Uri, String> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
-                put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+                put(MediaStore.Downloads.MIME_TYPE, mime)
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ScanPress")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }

@@ -1,6 +1,5 @@
 package com.pdftreasury.scanpress
 
-import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -8,34 +7,39 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.net.Uri
 import android.os.Bundle
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import android.widget.ArrayAdapter
+import android.widget.EditText
 import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.Spinner
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.chip.Chip
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.pdftreasury.core.ScanMode
 import com.pdftreasury.core.Scanner
 import com.pdftreasury.scanpress.databinding.ActivityCornersBinding
 import com.pdftreasury.scanpress.databinding.ActivityFinalBinding
 import com.pdftreasury.scanpress.databinding.ActivityPreviewBinding
-import com.pdftreasury.scanpress.databinding.ActivitySettingsBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.opencv.core.Point
+import java.io.File
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
 // ------------------------------------------------------------------------------
-/** Before / after view of one page with its per-page scan mode. */
+/** Before / after view of one book page, with its per-page scan mode. */
 class PagePreviewActivity : AppCompatActivity() {
-    companion object { const val EXTRA_PAGE = "page" }
+    companion object { const val EXTRA_BOOK = "book"; const val EXTRA_PAGE = "page" }
 
     private lateinit var b: ActivityPreviewBinding
     private var job: Job? = null
@@ -46,18 +50,19 @@ class PagePreviewActivity : AppCompatActivity() {
         setContentView(b.root)
         b.toolbar.setNavigationIcon(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
         b.toolbar.setNavigationOnClickListener { finish() }
-        val page = Session.page(intent.getIntExtra(EXTRA_PAGE, -1)) ?: return finish()
+        val book = runCatching { Book.open(this, intent.getStringExtra(EXTRA_BOOK)!!) }.getOrNull() ?: return finish()
+        val page = book.pages.firstOrNull { it.id == intent.getStringExtra(EXTRA_PAGE) } ?: return finish()
         if (resources.configuration.screenWidthDp < 500) b.pair.orientation = android.widget.LinearLayout.VERTICAL
         ScanMode.entries.forEach { m ->
             b.modes.addView(Chip(this).apply {
-                text = m.label; isCheckable = true; isChecked = page.mode == m
-                setOnClickListener { if (page.mode != m) { page.mode = m; Session.changed(); load(page) } }
+                text = m.label; isCheckable = true; isChecked = page.mode == m.name
+                setOnClickListener { if (page.mode != m.name) { book.setMode(setOf(page.id), m.name); load(book, page) } }
             })
         }
-        load(page)
+        load(book, page)
     }
 
-    private fun load(page: PageItem) {
+    private fun load(book: Book, page: BookPage) {
         job?.cancel()
         b.info.text = "Scanning…"
         b.after.setImageBitmap(null)
@@ -65,12 +70,14 @@ class PagePreviewActivity : AppCompatActivity() {
         job = lifecycleScope.launch {
             val res = withContext(Dispatchers.Default) {
                 runCatching {
-                    val (raw, _, _) = page.raw(ctx)
+                    val (raw, _, _) = book.raw(ctx, page)
                     val before = Inputs.scaled(Inputs.matToBitmap(Scanner.rotate90(raw, page.rotation)), 1600)
                     raw.release()
-                    val s = page.scan(ctx)
+                    if (page.stale) { book.scanOne(ctx, page); book.save() }
+                    val s = book.loadScan(page)
                     val after = Inputs.scaled(Inputs.matToBitmap(Scanner.rotate90(s.render(), page.rotation)), 2400)
-                    Triple(before, after, "${page.mode.label} · ${s.dpi.toInt()} DPI · deskew %+.1f°".format(s.skewAngle))
+                    s.base.release()
+                    Triple(before, after, "${ScanMode.fromName(page.mode).label} · ${page.dpi.toInt()} DPI")
                 }
             }
             res.onSuccess { (before, after, info) ->
@@ -156,29 +163,30 @@ class CornerView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = 
 }
 
 class CornerActivity : AppCompatActivity() {
-    companion object {
-        const val EXTRA_PAGE = "page"
-        const val EXTRA_MORE = "more"
-        const val RESULT_SKIP_REST = Activity.RESULT_FIRST_USER + 1
-    }
+    companion object { const val EXTRA_BOOK = "book"; const val EXTRA_PAGE = "page" }
 
     private lateinit var b: ActivityCornersBinding
-    private var scaleToFull = 1.0   // bitmap px -> photoSize px
+    private var scaleToFull = 1.0   // shown bitmap px -> decoded photo px
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         b = ActivityCornersBinding.inflate(layoutInflater)
         setContentView(b.root)
-        val page = Session.page(intent.getIntExtra(EXTRA_PAGE, -1)) ?: return finish()
-        b.msg.text = if (page.cornersFound) "Edges detected automatically - drag the blue corners to adjust."
-        else "Couldn't find the page edges - drag the corners onto the document (or use the whole image)."
+        val book = runCatching { Book.open(this, intent.getStringExtra(EXTRA_BOOK)!!) }.getOrNull() ?: return finish()
+        val page = book.pages.firstOrNull { it.id == intent.getStringExtra(EXTRA_PAGE) } ?: return finish()
+        b.msg.text = "Drag the blue corners onto the document's corners."
         val ctx = applicationContext
         lifecycleScope.launch {
-            val bmp = withContext(Dispatchers.Default) { Inputs.loadBitmap(ctx, page.docUri, 1600) }
-            scaleToFull = (page.photoSize?.first ?: bmp.width).toDouble() / bmp.width
+            val (bmp, full, auto) = withContext(Dispatchers.Default) {
+                val src = Uri.fromFile(book.abs(page.source))
+                val full = Inputs.loadBitmap(ctx, src)                     // same decode the scanner uses
+                val shown = Inputs.scaled(full, 1600)
+                val auto = page.corners ?: Scanner.detectDocumentCorners(Inputs.bitmapToRgb(full)).first
+                Triple(shown, full.width, auto)
+            }
+            scaleToFull = full.toDouble() / bmp.width
             b.cornerView.bitmap = bmp
-            setCorners(page.corners?.map { Point(it.x / scaleToFull, it.y / scaleToFull) }
-                ?: Scanner.fullImageCorners(bmp.width, bmp.height))
+            setCorners(auto.map { Point(it.x / scaleToFull, it.y / scaleToFull) })
             fun chip(t: String, f: () -> Unit) = b.buttons.addView(Chip(this@CornerActivity).apply { text = t; setOnClickListener { f() } })
             chip("Auto-detect") {
                 val (c, ok) = Scanner.detectDocumentCorners(Inputs.bitmapToRgb(bmp))
@@ -186,33 +194,25 @@ class CornerActivity : AppCompatActivity() {
                 if (!ok) b.msg.text = "No clear document edges found - adjust by hand."
             }
             chip("Whole image") { setCorners(Scanner.fullImageCorners(bmp.width, bmp.height)) }
-            if (intent.getBooleanExtra(EXTRA_MORE, false)) chip("Accept auto for the rest") { accept(page, RESULT_SKIP_REST) }
         }
-        b.done.setOnClickListener { accept(page, RESULT_OK) }
+        b.done.setOnClickListener {
+            if (b.cornerView.bitmap != null) {
+                book.setCorners(page.source, Scanner.orderCorners(b.cornerView.corners.map { Point(it.x * scaleToFull, it.y * scaleToFull) }))
+            }
+            setResult(RESULT_OK); finish()
+        }
     }
 
     private fun setCorners(c: List<Point>) {
         c.forEachIndexed { i, p -> b.cornerView.corners[i] = Point(p.x, p.y) }
         b.cornerView.invalidate()
     }
-
-    private fun accept(page: PageItem, result: Int) {
-        if (b.cornerView.bitmap != null) {
-            page.corners = Scanner.orderCorners(b.cornerView.corners.map { Point(it.x * scaleToFull, it.y * scaleToFull) })
-            page.cornersFound = true
-            if (page.photoSize == null) page.photoSize = b.cornerView.bitmap!!.width to b.cornerView.bitmap!!.height
-            page.releaseScan()
-            Session.refreshThumb(page)
-        }
-        setResult(result)
-        finish()
-    }
 }
 
 // ------------------------------------------------------------------------------
-/** Page-by-page view of the final PDF (fit width, or real size). */
+/** Page-by-page view of any PDF (fit width, or real size). */
 class FinalPreviewActivity : AppCompatActivity() {
-    companion object { const val EXTRA_DOC = "doc" }
+    companion object { const val EXTRA_FILE = "file" }
 
     private lateinit var b: ActivityFinalBinding
     private var renderer: PdfBytesRenderer? = null
@@ -225,10 +225,11 @@ class FinalPreviewActivity : AppCompatActivity() {
         setContentView(b.root)
         b.toolbar.setNavigationIcon(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
         b.toolbar.setNavigationOnClickListener { finish() }
-        val job = Session.jobs[intent.getIntExtra(EXTRA_DOC, -1)] ?: return finish()
-        b.toolbar.title = job.outputName
-        b.toolbar.subtitle = "${humanSize(job.result.size.toLong())} · ${job.result.summary()}"
-        renderer = PdfBytesRenderer(this, job.result.data)
+        val file = File(intent.getStringExtra(EXTRA_FILE) ?: return finish())
+        if (!file.exists()) return finish()
+        b.toolbar.title = file.name
+        b.toolbar.subtitle = humanSize(file.length())
+        renderer = runCatching { PdfBytesRenderer(file) }.getOrElse { Ui.toast(this, "Can't open this PDF"); return finish() }
         listOf("Fit width" to 0.0, "100%" to 1.0, "200%" to 2.0).forEach { (t, z) ->
             b.zoom.addView(Chip(this).apply {
                 text = t; isCheckable = true; isChecked = z == zoom
@@ -248,7 +249,6 @@ class FinalPreviewActivity : AppCompatActivity() {
         val width = (b.root.width - 8).coerceAtLeast(200)
         lifecycleScope.launch {
             val bmp = withContext(Dispatchers.Default) {
-                // 100% = the page's physical size on this screen
                 if (zoom == 0.0) r.render(index, widthPx = width)
                 else r.render(index, dpi = resources.displayMetrics.xdpi.toDouble() * zoom)
             }
@@ -263,39 +263,63 @@ class FinalPreviewActivity : AppCompatActivity() {
 }
 
 // ------------------------------------------------------------------------------
+/** One Settings screen for every tool. */
 class SettingsActivity : AppCompatActivity() {
-    private lateinit var b: ActivitySettingsBinding
     private val dpis = listOf(150, 175, 200, 225, 250, 275, 300)
+    private lateinit var target: EditText
+    private lateinit var mode: RadioGroup
+    private lateinit var minDpi: Spinner
+    private lateinit var ocr: MaterialSwitch
+    private lateinit var jbig2: MaterialSwitch
+    private lateinit var engine: RadioGroup
+    private lateinit var googleKey: EditText
+    private lateinit var deeplKey: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        b = ActivitySettingsBinding.inflate(layoutInflater)
-        setContentView(b.root)
-        b.toolbar.setNavigationIcon(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
-        b.toolbar.setNavigationOnClickListener { finish() }
         val s = Session.settings
-        b.target.setText(s.targetKb.toString())
-        ScanMode.entries.forEachIndexed { i, m ->
-            b.mode.addView(RadioButton(this).apply { id = 1000 + i; text = m.label; isChecked = s.defaultMode == m })
+        val root = Ui.column(this, 16).apply { fitsSystemWindows = true }
+        root.addView(Ui.text(this, "Settings", 22f, bold = true))
+        root.addView(Ui.text(this, "Default target size (KB)", bold = true))
+        target = Ui.number(this, s.targetKb, "KB"); root.addView(target)
+        root.addView(Ui.text(this, "Default scan mode", bold = true))
+        mode = RadioGroup(this)
+        ScanMode.entries.forEachIndexed { i, m -> mode.addView(RadioButton(this).apply { id = 1000 + i; text = m.label; isChecked = s.defaultMode == m }) }
+        root.addView(mode)
+        root.addView(Ui.text(this, "Minimum DPI (never below 150)", bold = true))
+        minDpi = Spinner(this).apply {
+            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, dpis.map { "$it DPI" })
+            setSelection(dpis.indexOf(s.minDpi).coerceAtLeast(0))
         }
-        b.minDpi.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, dpis.map { "$it DPI" })
-        b.minDpi.setSelection(dpis.indexOf(s.minDpi).coerceAtLeast(0))
-        b.ocr.isChecked = s.ocrCheck
-        b.corners.isChecked = s.confirmCorners
-        b.jbig2.isChecked = s.useJbig2
+        root.addView(minDpi)
+        ocr = MaterialSwitch(this).apply { text = "Check readability with on-device OCR"; isChecked = s.ocrCheck }
+        jbig2 = MaterialSwitch(this).apply { text = "Use JBIG2 for B&W pages (lossless, smallest)"; isChecked = s.useJbig2 }
+        root.addView(ocr); root.addView(jbig2)
+        root.addView(Ui.text(this, "Translation engine", bold = true))
+        engine = RadioGroup(this)
+        listOf("mlkit" to "On-device (Google ML Kit, free, offline after a one-time download)",
+               "google" to "Online - Google Cloud Translation (API key)", "deepl" to "Online - DeepL (API key)")
+            .forEachIndexed { i, (k, t) -> engine.addView(RadioButton(this).apply { id = 2000 + i; text = t; tag = k; isChecked = s.translateEngine == k }) }
+        root.addView(engine)
+        googleKey = EditText(this).apply { hint = if (Keys.get(this@SettingsActivity, "google").isNotEmpty()) "Google key saved (encrypted)" else "Google API key"; inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        deeplKey = EditText(this).apply { hint = if (Keys.get(this@SettingsActivity, "deepl").isNotEmpty()) "DeepL key saved (encrypted)" else "DeepL API key"; inputType = googleKey.inputType }
+        root.addView(googleKey); root.addView(deeplKey)
+        root.addView(Ui.text(this, "API keys are encrypted with the Android Keystore, never stored as plain text.", 12f, muted = true))
+        root.addView(Ui.text(this, "Files are saved to Downloads/ScanPress.", 12f, muted = true))
+        setContentView(android.widget.ScrollView(this).apply { addView(root) })
     }
 
     override fun onPause() {
         super.onPause()
         val s = Session.settings
-        b.target.text?.toString()?.toIntOrNull()?.let { s.targetKb = it }
-        val checked = b.mode.checkedRadioButtonId - 1000
+        target.text?.toString()?.toIntOrNull()?.let { s.targetKb = it }
+        val checked = mode.checkedRadioButtonId - 1000
         if (checked in ScanMode.entries.indices) s.defaultMode = ScanMode.entries[checked]
-        s.minDpi = dpis[b.minDpi.selectedItemPosition.coerceAtLeast(0)]
-        s.ocrCheck = b.ocr.isChecked
-        s.confirmCorners = b.corners.isChecked
-        s.useJbig2 = b.jbig2.isChecked
-        Session.changed()
+        s.minDpi = dpis[minDpi.selectedItemPosition.coerceAtLeast(0)]
+        s.ocrCheck = ocr.isChecked
+        s.useJbig2 = jbig2.isChecked
+        engine.findViewById<RadioButton>(engine.checkedRadioButtonId)?.let { s.translateEngine = it.tag as String }
+        googleKey.text.toString().trim().takeIf { it.isNotEmpty() }?.let { Keys.put(this, "google", it) }
+        deeplKey.text.toString().trim().takeIf { it.isNotEmpty() }?.let { Keys.put(this, "deepl", it) }
     }
 }
-

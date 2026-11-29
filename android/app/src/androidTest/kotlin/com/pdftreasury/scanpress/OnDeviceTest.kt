@@ -16,6 +16,16 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.pdftreasury.core.ScanMode
+import com.pdftreasury.core.convert.Fmt
+import com.pdftreasury.core.office.Cell
+import com.pdftreasury.core.office.Doc
+import com.pdftreasury.core.office.Docx
+import com.pdftreasury.core.office.Heading
+import com.pdftreasury.core.office.Ooxml
+import com.pdftreasury.core.office.Para
+import com.pdftreasury.core.office.Pptx
+import com.pdftreasury.core.office.Run
+import com.pdftreasury.core.office.Table
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -29,9 +39,9 @@ import java.io.File
 import java.util.Random
 
 /**
- * End-to-end on a real Android system (run in CI on an emulator):
- * generated PDFs/photos -> scan -> compress -> save -> on-device OCR check,
- * plus every screen opened once, with screenshots saved for review.
+ * End-to-end on a real Android system (run in CI on an emulator): the five
+ * tools (Scan book, Compress, Merge/Split, Convert, Translate) on generated
+ * files, plus every screen opened once, with screenshots saved for review.
  */
 @RunWith(AndroidJUnit4::class)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
@@ -45,13 +55,12 @@ class OnDeviceTest {
         "review approval manager department office meeting schedule").split(" ")
 
     @Before fun reset() {
-        InstrumentationRegistry.getInstrumentation().runOnMainSync { Session.clear() }
         Session.settings.targetKb = 100
         Session.settings.minDpi = 150
         Session.settings.ocrCheck = true
         Session.settings.useJbig2 = true
-        Session.settings.confirmCorners = false
         Session.settings.defaultMode = ScanMode.BW
+        Session.settings.translateEngine = "mlkit"
     }
 
     // ---- sample generators ----------------------------------------------------
@@ -79,7 +88,9 @@ class OnDeviceTest {
     }
 
     /** A real PDF with vector text (like a typed document). */
-    private fun textPdf(name: String, pages: Int): Uri {
+    private fun textPdf(name: String, pages: Int): File = File(textPdfUri(name, pages).path!!)
+
+    private fun textPdfUri(name: String, pages: Int): Uri {
         val doc = PdfDocument()
         for (i in 1..pages) {
             val page = doc.startPage(PdfDocument.PageInfo.Builder(612, 792, i).create())
@@ -149,6 +160,8 @@ class OnDeviceTest {
     }
 
     // ---- helpers ----------------------------------------------------------------
+    private fun file(u: Uri) = File(u.path!!)
+
     private fun waitFor(timeoutMs: Long = 300_000, cond: () -> Boolean) {
         val end = System.currentTimeMillis() + timeoutMs
         while (!cond()) {
@@ -157,22 +170,8 @@ class OnDeviceTest {
         }
     }
 
-    private fun add(uri: Uri): Document {
-        val before = Session.docs.size
-        InstrumentationRegistry.getInstrumentation().runOnMainSync { Session.addFiles(listOf(uri)) {} }
-        waitFor { Session.docs.size > before && !Session.run.value.running }
-        return Session.docs.last()
-    }
-
-    private fun runDoc(doc: Document): DocJob {
-        val previous = Session.jobs[doc.id]
-        InstrumentationRegistry.getInstrumentation().runOnMainSync { Session.runOne(doc) }
-        waitFor { Session.jobs[doc.id] != null && Session.jobs[doc.id] !== previous && !Session.run.value.running }
-        return Session.jobs[doc.id]!!
-    }
-
     private fun screenshot(name: String) {
-        Thread.sleep(1200)
+        Thread.sleep(1500)
         val bmp = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot() ?: return
         val out = File(ctx.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "screenshots").apply { mkdirs() }
         File(out, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -180,120 +179,220 @@ class OnDeviceTest {
 
     private fun log(msg: String) = Log.i("ScanPressTest", msg)
 
-    // ---- tests -------------------------------------------------------------------
-    @Test fun t1_onePageTextPdf() {
-        val job = runDoc(add(asset("text_1page.pdf")))
-        val info = "1 page: ${job.result.size} bytes ${job.result.summary()} checks=${job.checks.map { it.similarity }}"
+    private fun pages(f: File) = PdfBytesRenderer(f).use { it.pageCount }
+
+    private fun pdfText(f: File) = PdfText.pages(f).flatten().joinToString(" ") { it.text }
+
+    private fun ocr(f: File, page: Int = 0) = PdfBytesRenderer(f).use { r -> OcrBlocking.read(r.render(page, 200.0)).text }
+
+    private fun out(name: String) = File(ctx.cacheDir, "test-out/${System.nanoTime()}").apply { mkdirs() }.let { File(it, name) }
+
+    /** A fake engine (no network): upper-cases the text, so the result is checkable. */
+    private val upper = object : com.pdftreasury.core.translate.Engine {
+        override val key = "upper"
+        override fun translateBatch(texts: List<String>, src: String, tgt: String) = texts.map { it.uppercase() }
+    }
+
+    private fun session(target: String = "fr") = com.pdftreasury.core.translate.TranslateSession(upper,
+        { com.pdftreasury.core.translate.Detection("en", 0.99) }, target, null, com.pdftreasury.core.translate.Cache(null), null, null)
+
+    // ---- 1. Scan & Compress (book mode) -----------------------------------------
+    @Test fun t1_bookFromTextPdf() {
+        val book = Book.create(ctx, "test book")
+        book.addFiles(ctx, listOf(file(asset("text_1page.pdf"))))
+        val r = book.finish(ctx, 100.0, false, Session.settings.compressSettings(), null, null)
+        val info = "1 page: ${r.size} bytes ${r.summary()}"
         log(info)
-        assertTrue(info, job.result.ok && job.saved)
-        assertTrue(info, job.result.size <= 100 * 1024)
-        assertTrue(job.ocrRan)
-        assertTrue("readability: ${job.warnings}", job.checks.all { it.similarity != null && !it.warn })
+        assertTrue(info, r.ok && r.size <= 100 * 1024)
+        val checks = book.readability(ctx, r.data, null, null)
+        log("readability $checks")
+        assertTrue("readability $checks", checks.all { it != null && it >= com.pdftreasury.core.TextSimilarity.WARN_BELOW })
     }
 
-    /** The desktop's 5-page sample. On the desktop (MuPDF rendering) it fits at
-     *  98.6 KB; Android's PdfRenderer anti-aliases glyph edges a little heavier
-     *  (~3%), so here it may land just above 100 KB. Either it fits, or the app
-     *  must stop, offer the smallest readable size (close to the target), and
-     *  that file must be readable once saved. */
-    @Test fun t2_fivePageTextPdf() {
-        val job = runDoc(add(asset("text_5page.pdf")))
-        val info = "5 pages: ${job.result.size} bytes ${job.result.summary()} ok=${job.result.ok} " +
-            "pages=${job.result.pages.map { it.nbytes }}"
-        log(info)
-        if (job.result.ok) {
-            assertTrue(info, job.saved && job.result.size <= 100 * 1024)
-        } else {
-            assertFalse(info, job.saved)
-            assertEquals(info, 150, job.result.bwDpi)
-            assertTrue(info, job.result.size <= 110 * 1024)
-            InstrumentationRegistry.getInstrumentation().runOnMainSync { Session.saveSmallest(job) }
-            waitFor { job.saved && !Session.run.value.running }
+    /** 5 pages: fits in 100 KB, or the smallest readable size is close to it. */
+    @Test fun t2_bookFivePagesTotalAndPerPage() {
+        val book = Book.create(ctx, "five")
+        book.addFiles(ctx, listOf(file(asset("text_5page.pdf"))))
+        assertEquals(5, book.pages.size)
+        val r = book.finish(ctx, 100.0, false, Session.settings.compressSettings(), null, null)
+        log("5 pages total: ${r.size} ok=${r.ok} ${r.summary()}")
+        if (!r.ok) { assertEquals(150, r.bwDpi); assertTrue(r.size <= 110 * 1024) }
+        val pp = book.finish(ctx, 30.0, true, Session.settings.compressSettings(), null, null)
+        log("5 pages per-page 30 KB: ${pp.size} ok=${pp.ok} over=${pp.overBudget}")
+        assertTrue(pp.perPageBudget)
+        // reorder / rotate / delete keep the book consistent
+        val ids = book.pages.map { it.id }
+        book.reorder(ids.reversed()); assertEquals(ids.reversed(), book.pages.map { it.id })
+        book.rotate(setOf(ids[0]), 1); assertEquals(1, book.page(ids[0]).rotation)
+        book.delete(setOf(ids[1])); assertEquals(4, Book.open(ctx, book.id).pages.size)
+    }
+
+    @Test fun t3_bookFromPhonePhotoAndOpenSpread() {
+        val book = Book.create(ctx, "photos")
+        book.addFiles(ctx, listOf(file(phonePhoto("phone.jpg"))))
+        val (raw, dpi, _) = book.raw(ctx, book.pages[0])
+        log("phone page ${raw.cols()}x${raw.rows()} @ $dpi")
+        assertTrue("corners not found - page not flattened", raw.rows() > raw.cols())
+        raw.release()
+        book.addFiles(ctx, listOf(file(phonePhoto("spread.jpg"))), two = true)
+        assertEquals(listOf(null, "L", "R"), book.pages.map { it.half })
+        val r = book.finish(ctx, 150.0, false, Session.settings.compressSettings(), null, null)
+        log("photos: ${r.size} bytes ok=${r.ok} ${r.summary()}")
+        assertEquals(3, r.pages.size)
+    }
+
+    // ---- 2. Compress PDF -------------------------------------------------------------
+    @Test fun t4_compressPhotoPdf() {
+        val src = file(photoPdf("photo_page.pdf"))
+        val dst = out("photo_small.pdf")
+        val r = PdfKit.compress(src, dst, 100.0, null, null, 150, 40, null, null)
+        log("compress photo: ${src.length()} -> ${r.size} ok=${r.ok} ${r.summary()} ${r.notes}")
+        assertTrue(r.size < src.length())
+        assertEquals(1, pages(dst))
+        val text = textPdf("text_compress.pdf", 2)
+        val t = PdfKit.compress(text, out("t.pdf"), 100.0, null, null, 150, 40, null, null)
+        assertTrue("text-only PDF must stay valid", t.ok && pages(t.file) == 2)
+        assertTrue(pdfText(t.file).contains("Sample Document"))
+    }
+
+    // ---- 3. PDF Tools: merge / split ---------------------------------------------------
+    @Test fun t5_mergeAndSplit() {
+        val a = textPdf("a.pdf", 3)
+        val img = file(phonePhoto("merge.jpg"))
+        val merged = out("merged.pdf")
+        PdfKit.merge(ctx, listOf(PdfKit.PageRef(a, 2), PdfKit.PageRef(img, 0), PdfKit.PageRef(a, 0, 90), PdfKit.PageRef(a, 1)), merged)
+        assertEquals(4, pages(merged))
+        assertTrue(PdfText.pages(merged)[0].joinToString { it.text }.contains("Page 3"))
+        val parts = PdfKit.split(merged, "ranges", merged.parentFile!!, "1-2, 4")
+        assertEquals(listOf(2, 1), parts.map { pages(it) })
+        val every = PdfKit.split(merged, "every", File(merged.parentFile, "e"), every = 3)
+        assertEquals(listOf(3, 1), every.map { pages(it) })
+        val zip = PdfKit.pack(every, merged.parentFile!!, "parts")
+        assertTrue(zip.name.endsWith(".zip") && zip.length() > 0)
+        try { PdfKit.split(merged, "ranges", merged.parentFile!!, "3-9"); throw AssertionError("expected an error") }
+        catch (e: com.pdftreasury.core.RangeException) { assertTrue(e.message!!, e.message!!.contains("4 page")) }
+    }
+
+    // ---- 4. Convert --------------------------------------------------------------------
+    @Test fun t6_convert() {
+        val R = com.pdftreasury.core.convert.ConvertRegistry
+        val dir = File(ctx.cacheDir, "conv").apply { deleteRecursively(); mkdirs() }
+        val docx = File(dir, "report.docx")
+        Docx.write(Doc(listOf(
+            Heading(1, listOf(Run("Quarterly report"))),
+            Para(listOf(Run("Hello "), Run("world", bold = true))),
+            Para(listOf(Run("नमस्ते दुनिया - हिन्दी पाठ"))),
+            Table(listOf(listOf(Cell.of("Item", true), Cell.of("Qty", true)),
+                listOf(Cell.of("Pens"), Cell.of("12", alignRight = true)))),
+        )), docx)
+        val pdf = R.convert(docx, Fmt.PDF, dir).output
+        val text = pdfText(pdf)
+        log("docx->pdf text: $text")
+        assertTrue(text, text.contains("Quarterly report") && text.contains("Pens"))
+        val back = R.convert(pdf, Fmt.DOCX, File(dir, "b")).output
+        assertTrue(Docx.read(back).plainText().contains("Quarterly report"))
+        val xlsx = R.convert(docx, Fmt.XLSX, dir).output
+        val xpdf = R.convert(xlsx, Fmt.PDF, File(dir, "x")).output
+        assertTrue(pdfText(xpdf).contains("Pens"))
+        val jpgs = R.convert(textPdf("pages.pdf", 2), Fmt.JPG, dir)
+        assertTrue(jpgs.output.name.endsWith(".zip"))
+        val png = R.convert(textPdf("one.pdf", 1), Fmt.PNG, dir).output
+        assertTrue(android.graphics.BitmapFactory.decodeFile(png.path).width > 1000)
+        val imgPdf = R.convert(file(phonePhoto("conv.jpg")), Fmt.PDF, dir).output
+        assertEquals(1, pages(imgPdf))
+        val pptx = R.convert(pdf, Fmt.PPTX, dir).output
+        assertTrue(Pptx.slidePaths(Ooxml.readZip(pptx)).isNotEmpty())
+        val txt = R.convert(pdf, Fmt.TXT, File(dir, "t")).output
+        assertTrue(txt.readText().contains("Hello"))
+        // a scanned PDF (no text layer) is read with OCR
+        val scanned = R.convert(imgPdf, Fmt.TXT, File(dir, "s"))
+        log("ocr text: ${scanned.output.readText().take(200)} ${scanned.notes}")
+        assertTrue(scanned.notes.any { it.contains("OCR") })
+        assertTrue(R.targets(Fmt.PDF).size >= 8)
+        try { R.convert(File(dir, "old.doc").apply { writeText("x") }, Fmt.PDF, dir); throw AssertionError() }
+        catch (e: IllegalArgumentException) { assertTrue(e.message!!.contains("LibreOffice")) }
+    }
+
+    // ---- 5. Translate --------------------------------------------------------------------
+    @Test fun t7_translatePdfKeepsLayout() {
+        val src = textPdf("tr.pdf", 1)
+        val dst = out("tr_fr.pdf")
+        val s = session()
+        val notes = PdfTranslator.translate(ctx, src, dst, s, false, dst.parentFile!!)
+        log("translate notes $notes")
+        val t = pdfText(dst)
+        assertTrue(t.take(300), t.contains("SAMPLE DOCUMENT"))
+        assertFalse("original text must be removed", t.contains("Sample Document"))
+        val bi = out("tr_bi.pdf")
+        PdfTranslator.translate(ctx, src, bi, session(), true, bi.parentFile!!)
+        PdfBytesRenderer(bi).use { r -> val p = r.render(0, 72.0); assertTrue(p.width > p.height) }
+        // scanned page: OCR + painted-over boxes
+        val scan = out("scan.pdf")
+        PdfKit.imageDoc(ctx, file(phonePhoto("tr.jpg"))).use { it.save(scan) }
+        val so = out("scan_fr.pdf")
+        val n2 = PdfTranslator.translate(ctx, scan, so, session(), false, so.parentFile!!)
+        log("scanned translate $n2")
+        assertTrue(n2.any { it.contains("OCR") })
+    }
+
+    @Test fun t8_languageDetectionOnDevice() {
+        val en = MlKitDetector.detect("This is a sentence written in plain English about the weather today.")
+        val hi = MlKitDetector.detect("यह हिन्दी में लिखा गया एक वाक्य है जो मौसम के बारे में है।")
+        log("detect en=$en hi=$hi")
+        assertEquals("en", en?.code)
+        assertEquals("hi", hi?.code)
+        val docx = out("t.docx")
+        Docx.write(Doc(listOf(Para(listOf(Run("Good morning everyone, the meeting starts at ten."))))), docx)
+        val s = com.pdftreasury.core.translate.TranslateSession(upper, MlKitDetector, "hi", null, com.pdftreasury.core.translate.Cache(null), null, null)
+        val o = out("t_hi.docx")
+        com.pdftreasury.core.translate.DocTranslator.docx(docx, o, s)
+        assertEquals("en", s.sourceUsed)
+        assertTrue(Docx.read(o).plainText().contains("GOOD MORNING"))
+    }
+
+    // ---- screens ---------------------------------------------------------------------------
+    @Test fun t9_everyScreenOpens() {
+        ActivityScenario.launch(HomeActivity::class.java).use { s ->
+            assertEquals(Lifecycle.State.RESUMED, s.state); screenshot("01_home")
         }
-        log("5 pages checks=${job.checks.map { it.similarity }}")
-        assertEquals(info, 5, job.checks.size)
-        assertTrue("readability: ${job.warnings}", job.checks.all { it.similarity != null && !it.warn })
-    }
-
-    /** Denser pages than the sample: if they can't fit, the app must offer the
-     *  smallest readable size, and saving it must give a readable file. */
-    @Test fun t2b_denseFivePagesSmallestReadable() {
-        val job = runDoc(add(textPdf("dense_5page.pdf", 5)))
-        log("dense 5 pages: ${job.result.size} bytes ${job.result.summary()} ok=${job.result.ok}")
-        if (!job.result.ok) {
-            assertFalse(job.saved)
-            assertEquals(150, job.result.bwDpi)
-            InstrumentationRegistry.getInstrumentation().runOnMainSync { Session.saveSmallest(job) }
-            waitFor { job.saved && !Session.run.value.running }
+        val pdf = textPdf("screens.pdf", 3)
+        val files = arrayListOf(pdf.absolutePath)
+        listOf(CompressActivity::class.java to "02_compress", PdfToolsActivity::class.java to "03_pdftools",
+            ConvertActivity::class.java to "05_convert", TranslateActivity::class.java to "06_translate").forEach { (cls, name) ->
+            ActivityScenario.launch<ToolActivity>(Intent(ctx, cls).putStringArrayListExtra(HomeActivity.EXTRA_FILES, files)).use { s ->
+                assertEquals(name, Lifecycle.State.RESUMED, s.state); screenshot(name)
+            }
         }
-        assertTrue(job.saved)
-        assertEquals(5, job.checks.size)
-        assertTrue("readability: ${job.warnings} ${job.checks.map { it.similarity }}",
-            job.checks.all { it.similarity != null && !it.warn })
-    }
-
-    @Test fun t3_photoPageSmallestReadableSize() {
-        val doc = add(photoPdf("photo_page.pdf"))
-        doc.pages.forEach { it.mode = ScanMode.COLOR }
-        val job = runDoc(doc)
-        log("photo: ${job.result.size} bytes ${job.result.summary()}")
-        assertFalse("photo unexpectedly fit: ${job.result.size}", job.result.ok)
-        assertFalse(job.saved)
-        assertEquals(150, job.result.lossyDpi)
-        assertEquals(40, job.result.quality)
-        // [Save at X KB]
-        InstrumentationRegistry.getInstrumentation().runOnMainSync { Session.saveSmallest(job) }
-        waitFor { job.saved && !Session.run.value.running }
-        assertNotNull(job.savedUri)
-        val written = ctx.contentResolver.openInputStream(job.savedUri!!)!!.use { it.readBytes() }
-        assertEquals(job.result.size, written.size)
-    }
-
-    @Test fun t4_phonePhoto() {
-        val doc = add(phonePhoto("phone.jpg"))
-        val p = doc.pages[0]
-        log("phone corners found=${p.cornersFound} ${p.corners}")
-        assertTrue("corners not found", p.cornersFound)
-        val job = runDoc(doc)
-        val info = "phone: ${job.result.size} bytes ${job.result.summary()} checks=${job.checks.map { it.similarity }}"
-        log(info)
-        assertTrue(info, job.result.ok && job.saved)
-    }
-
-    @Test fun t5_screensOpenAndScreenshots() {
-        val text = add(textPdf("screens.pdf", 3))
-        val photo = add(phonePhoto("screens.jpg"))
-        val pdfPhoto = add(photoPdf("screens_photo.pdf"))
-        pdfPhoto.pages.forEach { it.mode = ScanMode.COLOR }
-        ActivityScenario.launch(MainActivity::class.java).use { s ->
-            assertEquals(Lifecycle.State.RESUMED, s.state)
-            screenshot("1_pages")
-            runDoc(text); runDoc(pdfPhoto)
-            s.onActivity { it.findViewById<com.google.android.material.tabs.TabLayout>(R.id.tabs).getTabAt(1)?.select() }
-            screenshot("2_results")
+        val book = Book.create(ctx, "screens")
+        book.addFiles(ctx, listOf(file(phonePhoto("screens.jpg")), pdf))
+        ActivityScenario.launch<ScanActivity>(Intent(ctx, ScanActivity::class.java).putExtra(ScanActivity.EXTRA_BOOK, book.id)).use { s ->
+            assertEquals(Lifecycle.State.RESUMED, s.state); screenshot("04_scan")
         }
-        val page = photo.pages[0]
+        val page = book.pages[0]
         ActivityScenario.launch<CornerActivity>(Intent(ctx, CornerActivity::class.java)
-            .putExtra(CornerActivity.EXTRA_PAGE, page.id)).use { screenshot("3_corners") }
+            .putExtra(CornerActivity.EXTRA_BOOK, book.id).putExtra(CornerActivity.EXTRA_PAGE, page.id)).use { screenshot("07_corners") }
         ActivityScenario.launch<PagePreviewActivity>(Intent(ctx, PagePreviewActivity::class.java)
-            .putExtra(PagePreviewActivity.EXTRA_PAGE, page.id)).use {
+            .putExtra(PagePreviewActivity.EXTRA_BOOK, book.id).putExtra(PagePreviewActivity.EXTRA_PAGE, page.id)).use {
             waitFor(120_000) { var done = false; it.onActivity { a -> done = !a.findViewById<android.widget.TextView>(R.id.info).text.startsWith("Scanning") }; done }
-            screenshot("4_before_after")
+            screenshot("08_before_after")
         }
         ActivityScenario.launch<FinalPreviewActivity>(Intent(ctx, FinalPreviewActivity::class.java)
-            .putExtra(FinalPreviewActivity.EXTRA_DOC, text.id)).use { screenshot("5_final_preview") }
-        ActivityScenario.launch(SettingsActivity::class.java).use { screenshot("6_settings") }
+            .putExtra(FinalPreviewActivity.EXTRA_FILE, pdf.absolutePath)).use { screenshot("09_final_preview") }
+        ActivityScenario.launch(SettingsActivity::class.java).use { screenshot("10_settings") }
     }
 
-    @Test fun t6_shareIntentIsAccepted() {
-        val f = File(textPdf("shared.pdf", 1).path!!)
+    @Test fun t10_shareIntentOpensTheRightTool() {
+        val f = textPdf("shared.pdf", 1)
         val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
-        val i = Intent(ctx, MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("application/pdf")
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val monitor = inst.addMonitor(CompressActivity::class.java.name, null, false)
+        val i = Intent(ctx, HomeActivity::class.java).setAction(Intent.ACTION_SEND).setType("application/pdf")
             .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        val before = Session.docs.size
-        ActivityScenario.launch<MainActivity>(i).use {
-            waitFor(60_000) { Session.docs.size > before && !Session.run.value.running }
+        ActivityScenario.launch<HomeActivity>(i).use {
+            val a = inst.waitForMonitorWithTimeout(monitor, 30_000)
+            assertNotNull("Compress didn't open for a shared PDF", a)
+            assertEquals("shared.pdf", File(a.intent.getStringArrayListExtra(HomeActivity.EXTRA_FILES)!![0]).name)
+            a.finish()
         }
-        assertEquals("shared.pdf", Session.docs.last().name)
     }
 }

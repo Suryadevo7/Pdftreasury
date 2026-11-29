@@ -30,6 +30,9 @@ data class CompressSettings(
     val maxQuality: Int = 95,
     val minQuality: Int = 40,
     val useJbig2: Boolean = true,
+    /** false for big books: render each page from disk when needed instead of
+     *  keeping its pixels in memory (only the small encodings are cached). */
+    val cachePixels: Boolean = true,
 ) {
     val targetBytes: Int get() = (targetKb * 1024).toInt()
 
@@ -54,11 +57,15 @@ class CompressResult(
     val quality: Int?,
     val pages: List<PageReport>,
     val evaluations: Int,
+    /** per-page budget mode: 1-based pages that could not get under the budget */
+    val overBudget: List<Int> = emptyList(),
+    val perPageBudget: Boolean = false,
 ) {
     val size: Int get() = data.size
     val sizeKb: Double get() = size / 1024.0
 
     fun summary(): String {
+        if (perPageBudget) return "${pages.size} pages, largest ${pages.maxOf { it.nbytes } / 1024} KB"
         val parts = mutableListOf<String>()
         if (bwDpi != null) parts += "text $bwDpi DPI"
         if (lossyDpi != null) parts += "images $lossyDpi DPI q$quality"
@@ -92,13 +99,16 @@ private class PageCache(val page: CompressiblePage, val settings: CompressSettin
 
     fun effDpi(dpi: Double) = min(dpi, page.baseDpi)   // never upscale
 
-    fun pixels(dpi: Double): Mat = pix.getOrPut(effDpi(dpi)) { page.pixels(effDpi(dpi)) }
+    fun pixels(dpi: Double): Mat =
+        if (settings.cachePixels) pix.getOrPut(effDpi(dpi)) { page.pixels(effDpi(dpi)) }
+        else page.pixels(effDpi(dpi))
 
     fun encode(dpi: Double, quality: Int?): EncodedPage {
         val d = effDpi(dpi)
         val key = d to (if (lossy) quality else null)
         enc[key]?.let { return it }
         val img = pixels(d)
+        val owned = !settings.cachePixels
         val (pw, ph) = page.pageSizePt
         val ep = if (!lossy) {
             val bl = Encoders.bilevelOf(img)
@@ -109,6 +119,7 @@ private class PageCache(val page: CompressiblePage, val settings: CompressSettin
             EncodedPage(EncodedPage.Kind.JPEG, Encoders.jpeg(img, quality!!), img.cols(), img.rows(),
                 img.channels() == 3, pw, ph, d, quality)
         }
+        if (owned) img.release()
         enc[key] = ep
         return ep
     }
@@ -125,6 +136,63 @@ private class PageCache(val page: CompressiblePage, val settings: CompressSettin
  *     data is the smallest readable PDF.
  */
 object Compressor {
+    /** Smallest i in [0, n) with pred(i) true, assuming False..True ordering. */
+    fun firstTrue(n: Int, pred: (Int) -> Boolean): Int? {
+        if (pred(0)) return 0
+        if (!pred(n - 1)) return null
+        var lo = 0; var hi = n - 1
+        while (hi - lo > 1) {
+            val mid = (lo + hi) / 2
+            if (pred(mid)) hi = mid else lo = mid
+        }
+        return hi
+    }
+
+    /** The shared rule: keep the DPI as high as possible (lower JPEG quality
+     *  first), then the highest quality that fits at that DPI. null = even the
+     *  floor (lowest DPI, lowest quality) doesn't fit. */
+    fun searchDpiQuality(dpis: List<Int>, qmin: Int, qmax: Int, fits: (Int, Int) -> Boolean): Pair<Int, Int>? {
+        val j = firstTrue(dpis.size) { fits(dpis[it], qmin) } ?: return null
+        val qs = (qmax downTo qmin).toList()
+        val i = firstTrue(qs.size) { fits(dpis[j], qs[it]) }!!
+        return dpis[j] to qs[i]
+    }
+
+    /** Per-page budget: every page gets its own highest DPI/quality under
+     *  `budgetBytes` (pages that can't are listed in overBudget). */
+    fun compressPerPage(pages: List<CompressiblePage>, budgetBytes: Int, settings: CompressSettings = CompressSettings(),
+                        progress: Progress? = null, cancel: CancelCheck? = null): CompressResult {
+        require(pages.isNotEmpty()) { "no pages" }
+        val dpis = settings.dpiSteps()
+        val per = budgetBytes - PAGE_OVERHEAD
+        val encoded = ArrayList<EncodedPage>()
+        val over = ArrayList<Int>()
+        pages.forEachIndexed { i, p ->
+            if (cancel?.invoke() == true) throw CancelledException()
+            progress?.invoke(i.toDouble() / pages.size, "Compressing page ${i + 1}/${pages.size}")
+            val c = PageCache(p, settings)
+            val ep = if (!c.lossy) {
+                val k = firstTrue(dpis.size) { c.encode(dpis[it].toDouble(), null).nbytes <= per }
+                c.encode(dpis[k ?: (dpis.size - 1)].toDouble(), null).also { if (k == null) over += i + 1 }
+            } else {
+                val found = searchDpiQuality(dpis, settings.minQuality, settings.maxQuality) { d, q ->
+                    c.encode(d.toDouble(), q).nbytes <= per
+                }
+                if (found == null) over += i + 1
+                val (d, q) = found ?: (dpis.last() to settings.minQuality)
+                c.encode(d.toDouble(), q)
+            }
+            c.release()
+            encoded += ep
+        }
+        val data = PdfWriter.build(encoded)
+        progress?.invoke(1.0, "Done")
+        val reports = encoded.mapIndexed { k, ep -> PageReport(k, pages[k].mode, ep.kind, ep.dpi, ep.quality, ep.nbytes) }
+        return CompressResult(over.isEmpty(), data, budgetBytes, null, null, null, reports, 0, over, true)
+    }
+
+    const val PAGE_OVERHEAD = 420
+
     fun compress(pages: List<CompressiblePage>, settings: CompressSettings = CompressSettings(),
                  progress: Progress? = null, cancel: CancelCheck? = null): CompressResult {
         require(pages.isNotEmpty()) { "no pages" }

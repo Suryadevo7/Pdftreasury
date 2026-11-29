@@ -18,6 +18,9 @@ kotlin {
 
 dependencies {
     compileOnly("org.openpnp:opencv:4.9.0-0")
+    implementation("org.jsoup:jsoup:1.22.2")
+    implementation("org.commonmark:commonmark:0.33.0")
+    implementation("org.commonmark:commonmark-ext-gfm-tables:0.33.0")
     testImplementation("org.openpnp:opencv:4.9.0-0")
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")

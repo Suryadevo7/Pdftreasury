@@ -3,17 +3,35 @@
 Every PDF tool in one app. The desktop app has a Home screen with five tools:
 **Compress PDF**, **PDF Tools** (merge / split), **Scan & Compress** (book mode, unlimited pages),
 **Convert** (any format ↔ any format) and **Translate** (keeps the layout; Hindi, Tamil and 30+
-languages). The Android app covers Scan & Compress. Full tool guides are in
-[desktop/README.md](desktop/README.md).
+languages). The Android app has the same Home screen and the same five tools. Full tool guides
+are in [desktop/README.md](desktop/README.md).
 
 | | Windows desktop | Android |
 |---|---|---|
 | Folder | [`desktop/`](desktop/) | [`android/`](android/) |
-| Tech | Python, PySide6, PyMuPDF, OpenCV, pikepdf | Kotlin, OpenCV, ML Kit OCR, Android PdfRenderer |
+| Tech | Python, PySide6, PyMuPDF, OpenCV, pikepdf | Kotlin, OpenCV, PdfBox-Android, ML Kit (OCR, translation, language ID) |
 | Download | `ScanPress-windows.exe` | `ScanPress-android-arm64-v8a.apk` |
 
 **Downloads:** see [Releases](../../releases). Every push to `main` is built, tested
 and published as the *latest* release. Pushing a tag like `v1.0.0` creates a versioned release.
+
+## Android: what's different
+
+All five tools are on Android, with a few differences:
+
+* **Convert:** PDF, Word (DOCX), Excel (XLSX), CSV, PowerPoint (PPTX), text, Markdown, HTML,
+  JPG/PNG/WebP/HEIC all work. Old DOC/XLS/PPT, OpenDocument (ODT/ODS/ODP) and RTF files need
+  LibreOffice, so the Android app says so and points you to the Windows app.
+  * Documents → PDF are laid out with the phone's fonts, so Hindi, Tamil and other scripts
+    render correctly.
+  * PDF → Word recovers text, paragraphs and headings. Scanned pages are read with on-device OCR.
+* **Translate:** the default engine is Google ML Kit, on device and free. Each language model
+  (~30 MB) is downloaded once. ML Kit has no Malayalam, Punjabi or Nepali; for those, choose
+  Google Cloud or DeepL in Settings and add your API key. Keys are stored encrypted.
+  * PDFs keep their layout: the page stays as a picture with the text removed, and the
+    translation is drawn back in the same boxes. There's also a side-by-side bilingual PDF.
+* **Scan & Compress:** there is no watch folder. Instead you can shoot pages continuously with
+  the camera, or *Share → ScanPress*. Books are saved as you go, so you can resume them from Home.
 
 ## What it does
 
@@ -65,7 +83,7 @@ readability check, also install [Tesseract](https://github.com/UB-Mannheim/tesse
 | Job | What it checks |
 |---|---|
 | Android | Core unit tests: deskew, corner detection, shadow removal, 1-page & 5-page ≤ 100 KB, photo → smallest-readable-size, quality-before-DPI, and JBIG2 **byte-identical** to the desktop encoder. Generated PDFs are checked by qpdf, MuPDF, Poppler and Tesseract. Release APKs are built and linted. |
-| Android emulator | The real app on Android 14: generated text PDFs, a photo PDF and a phone photo go through scan → compress → save → ML Kit OCR check. Every screen is opened and screenshotted. |
+| Android emulator | The real app on Android 14 runs all five tools:<br>• **Scan:** book scanning, total and per-page budgets, phone photo and two-page spread, OCR readability check.<br>• **Compress:** compress PDF.<br>• **Merge/Split.**<br>• **Convert:** DOCX/XLSX/PDF/images/PPTX/TXT, plus OCR of scanned PDFs.<br>• **Translate:** layout-kept PDF, bilingual PDF, scanned page, and ML Kit language detection.<br>Every screen is opened and screenshotted, and Share is checked to open the right tool. |
 | Windows | Desktop pytest suite (incl. GUI and OCR), PyInstaller `ScanPress.exe`, the exe's `--selftest`, and a GUI launch check. |
 
 ## Layout
