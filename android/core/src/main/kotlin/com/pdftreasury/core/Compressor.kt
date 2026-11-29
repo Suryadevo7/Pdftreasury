@@ -1,0 +1,226 @@
+package com.pdftreasury.core
+
+import org.opencv.core.Mat
+import org.opencv.core.MatOfByte
+import org.opencv.core.MatOfInt
+import org.opencv.imgcodecs.Imgcodecs
+import org.opencv.imgproc.Imgproc
+import kotlin.math.min
+
+class CancelledException : Exception("cancelled")
+
+typealias Progress = (Double, String) -> Unit
+typealias CancelCheck = () -> Boolean
+
+/** What the compressor needs from a page. */
+interface CompressiblePage {
+    val mode: ScanMode
+    /** Base DPI of the scan (<= 300); encodings never exceed it. */
+    val baseDpi: Double
+    /** Physical page size in points, after rotation. */
+    val pageSizePt: Pair<Double, Double>
+    /** Final pixels at [dpi] incl. rotation: 0/255 1-channel for B&W, gray, or RGB. */
+    fun pixels(dpi: Double): Mat
+}
+
+data class CompressSettings(
+    val targetKb: Double = 100.0,
+    val maxDpi: Int = 300,
+    val minDpi: Int = 150,
+    val maxQuality: Int = 95,
+    val minQuality: Int = 40,
+    val useJbig2: Boolean = true,
+) {
+    val targetBytes: Int get() = (targetKb * 1024).toInt()
+
+    fun dpiSteps(): List<Int> {
+        val hi = maxDpi
+        val lo = minDpi.coerceIn(150, hi)        // 150 DPI is the hard readability floor
+        val steps = (hi downTo lo step 25).toMutableList()
+        if (steps.last() != lo) steps += lo
+        return steps
+    }
+}
+
+data class PageReport(val index: Int, val mode: ScanMode, val kind: EncodedPage.Kind,
+                      val dpi: Double, val quality: Int?, val nbytes: Int)
+
+class CompressResult(
+    val ok: Boolean,
+    val data: ByteArray,
+    val targetBytes: Int,
+    val bwDpi: Int?,
+    val lossyDpi: Int?,
+    val quality: Int?,
+    val pages: List<PageReport>,
+    val evaluations: Int,
+) {
+    val size: Int get() = data.size
+    val sizeKb: Double get() = size / 1024.0
+
+    fun summary(): String {
+        val parts = mutableListOf<String>()
+        if (bwDpi != null) parts += "text $bwDpi DPI"
+        if (lossyDpi != null) parts += "images $lossyDpi DPI q$quality"
+        return parts.joinToString(", ")
+    }
+}
+
+object Encoders {
+    fun bilevelOf(img: Mat): Bilevel {
+        val px = ByteArray(img.total().toInt())
+        val c = if (img.isContinuous) img else img.clone()
+        c.get(0, 0, px)
+        return Bilevel.fromGrayBytes(img.cols(), img.rows(), px)
+    }
+
+    /** JPEG via OpenCV (expects gray or RGB; converts RGB to OpenCV's BGR). */
+    fun jpeg(img: Mat, quality: Int): ByteArray {
+        val src = if (img.channels() == 3) Mat().also { Imgproc.cvtColor(img, it, Imgproc.COLOR_RGB2BGR) } else img
+        val buf = MatOfByte()
+        val params = MatOfInt(Imgcodecs.IMWRITE_JPEG_QUALITY, quality,
+            Imgcodecs.IMWRITE_JPEG_OPTIMIZE, 1, Imgcodecs.IMWRITE_JPEG_PROGRESSIVE, 1)
+        check(Imgcodecs.imencode(".jpg", src, buf, params)) { "JPEG encoding failed" }
+        return buf.toArray()
+    }
+}
+
+private class PageCache(val page: CompressiblePage, val settings: CompressSettings) {
+    val lossy = page.mode != ScanMode.BW
+    private val pix = HashMap<Double, Mat>()
+    private val enc = HashMap<Pair<Double, Int?>, EncodedPage>()
+
+    fun effDpi(dpi: Double) = min(dpi, page.baseDpi)   // never upscale
+
+    fun pixels(dpi: Double): Mat = pix.getOrPut(effDpi(dpi)) { page.pixels(effDpi(dpi)) }
+
+    fun encode(dpi: Double, quality: Int?): EncodedPage {
+        val d = effDpi(dpi)
+        val key = d to (if (lossy) quality else null)
+        enc[key]?.let { return it }
+        val img = pixels(d)
+        val (pw, ph) = page.pageSizePt
+        val ep = if (!lossy) {
+            val bl = Encoders.bilevelOf(img)
+            val jb = if (settings.useJbig2) runCatching { Jbig2.encodePdfStream(bl) }.getOrNull() else null
+            if (jb != null) EncodedPage(EncodedPage.Kind.JBIG2, jb, img.cols(), img.rows(), false, pw, ph, d)
+            else EncodedPage(EncodedPage.Kind.FLATE_1BIT, PdfWriter.flate1bit(bl), img.cols(), img.rows(), false, pw, ph, d)
+        } else {
+            EncodedPage(EncodedPage.Kind.JPEG, Encoders.jpeg(img, quality!!), img.cols(), img.rows(),
+                img.channels() == 3, pw, ph, d, quality)
+        }
+        enc[key] = ep
+        return ep
+    }
+
+    fun release() { pix.values.forEach { it.release() }; pix.clear() }
+}
+
+/**
+ * Find the highest-quality encoding of [pages] that fits the target size.
+ *  1. B&W pages keep the highest DPI that fits with photo pages at their floor.
+ *  2. Photo pages: lower JPEG quality first; lower DPI only when q40 is not
+ *     enough; then search quality again at that DPI.
+ *  3. Floors 150 DPI / q40: if the target still can't be met, ok=false and the
+ *     data is the smallest readable PDF.
+ */
+object Compressor {
+    fun compress(pages: List<CompressiblePage>, settings: CompressSettings = CompressSettings(),
+                 progress: Progress? = null, cancel: CancelCheck? = null): CompressResult {
+        require(pages.isNotEmpty()) { "no pages" }
+        fun check() { if (cancel?.invoke() == true) throw CancelledException() }
+        val caches = pages.map { PageCache(it, settings) }
+        val hasBw = caches.any { !it.lossy }
+        val hasLossy = caches.any { it.lossy }
+        val dpis = settings.dpiSteps()
+        val qmin = settings.minQuality
+        val qmax = settings.maxQuality
+        val target = settings.targetBytes
+        var evals = 0
+        val sizes = HashMap<Triple<Int?, Int?, Int?>, Int>()
+
+        fun assemble(bw: Int?, ld: Int?, q: Int?): List<EncodedPage> = caches.map {
+            check()
+            if (it.lossy) it.encode(ld!!.toDouble(), q) else it.encode(bw!!.toDouble(), null)
+        }
+
+        fun size(bw: Int?, ld: Int?, q: Int?): Int {
+            val key = Triple(if (hasBw) bw else null, if (hasLossy) ld else null, if (hasLossy) q else null)
+            return sizes.getOrPut(key) {
+                evals++
+                progress?.invoke(min(0.95, 0.1 + evals * 0.06), buildString {
+                    append("Trying ")
+                    if (hasBw) append("text $bw DPI ")
+                    if (hasLossy) append("images $ld DPI q$q")
+                }.trim())
+                PdfWriter.build(assemble(bw, ld, q)).size
+            }
+        }
+
+        fun fits(bw: Int?, ld: Int?, q: Int?) = size(bw, ld, q) <= target
+
+        /** smallest index i with pred(i) true, assuming False..True ordering. */
+        fun firstTrue(n: Int, pred: (Int) -> Boolean): Int? {
+            if (pred(0)) return 0
+            if (!pred(n - 1)) return null
+            var lo = 0; var hi = n - 1
+            while (hi - lo > 1) {
+                val mid = (lo + hi) / 2
+                if (pred(mid)) hi = mid else lo = mid
+            }
+            return hi
+        }
+
+        val floorLd = dpis.last()
+        var bwDpi: Int? = if (hasBw) dpis[0] else null
+        val tooLarge: Boolean
+        if (hasBw) {
+            val i = firstTrue(dpis.size) { fits(dpis[it], floorLd, qmin) }
+            bwDpi = dpis[i ?: 0]
+            tooLarge = i == null
+        } else {
+            tooLarge = !fits(null, floorLd, qmin)
+        }
+
+        var lossyDpi: Int? = null
+        var quality: Int? = null
+        if (hasLossy) {
+            if (!tooLarge) {
+                val j = firstTrue(dpis.size) { fits(bwDpi, dpis[it], qmin) }!!
+                lossyDpi = dpis[j]
+                val qs = (qmax downTo qmin).toList()
+                quality = qs[firstTrue(qs.size) { fits(bwDpi, lossyDpi, qs[it]) }!!]
+            } else {
+                lossyDpi = floorLd; quality = qmin
+            }
+        }
+        if (tooLarge && hasBw) bwDpi = dpis.last()
+
+        check()
+        val encoded = assemble(bwDpi, lossyDpi, quality)
+        val data = PdfWriter.build(encoded)
+        caches.forEach { it.release() }
+        progress?.invoke(1.0, "Done")
+        val reports = encoded.mapIndexed { k, ep -> PageReport(k, pages[k].mode, ep.kind, ep.dpi, ep.quality, ep.nbytes) }
+        return CompressResult(data.size <= target, data, target, bwDpi, lossyDpi, quality, reports, evals)
+    }
+}
+
+/** A scanned page with a user rotation (clockwise quarter turns). */
+class ScannedPage(
+    val scan: ScanResult,
+    val rotation: Int,
+    /** Physical size in points *before* rotation. */
+    private val sizeUnrotatedPt: Pair<Double, Double>,
+) : CompressiblePage {
+    override val mode: ScanMode get() = scan.mode
+    override val baseDpi: Double get() = scan.dpi
+    override val pageSizePt: Pair<Double, Double>
+        get() = if (rotation % 2 != 0) sizeUnrotatedPt.second to sizeUnrotatedPt.first else sizeUnrotatedPt
+    override fun pixels(dpi: Double): Mat = Scanner.rotate90(scan.render(dpi), rotation)
+
+    companion object {
+        /** Size in points for an image of the given pixels at [dpi]. */
+        fun sizeFor(img: Mat, dpi: Double) = img.cols() / dpi * 72.0 to img.rows() / dpi * 72.0
+    }
+}

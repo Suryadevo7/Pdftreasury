@@ -1,0 +1,7 @@
+<resources>
+    <color name="brand">#1F6FEB</color>
+    <color name="beam">#00DCAA</color>
+    <color name="ok">#1A7F37</color>
+    <color name="bad">#C62828</color>
+    <color name="ic_launcher_background">#1F6FEB</color>
+</resources>

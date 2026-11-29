@@ -1,0 +1,77 @@
+# PDF Treasury: ScanPress
+
+Turn PDFs and phone photos into clean **scanned** PDFs, then shrink them to a target size
+(100 KB by default) while keeping the text readable.
+
+| | Windows desktop | Android |
+|---|---|---|
+| Folder | [`desktop/`](desktop/) | [`android/`](android/) |
+| Tech | Python, PySide6, PyMuPDF, OpenCV, pikepdf | Kotlin, OpenCV, ML Kit OCR, Android PdfRenderer |
+| Download | `ScanPress-windows.exe` | `ScanPress-android-arm64-v8a.apk` |
+
+**Downloads:** see [Releases](../../releases). Every push to `main` is built, tested
+and published as the *latest* release. Pushing a tag like `v1.0.0` creates a versioned release.
+
+## What it does
+
+1. **Input:** PDFs or photos (JPG, PNG, HEIC). On Android you can also take a photo with the
+   camera or *Share → ScanPress* from any app.
+2. **Scan:** PDF pages are rendered at 300 DPI. In photos the document edges are detected, and you
+   can drag the 4 corners before the page is flattened. Then each page is deskewed, shadows are
+   removed and contrast is boosted. Modes: **B&W Document** (Sauvola → 1-bit, the default),
+   **Grayscale**, or **Color**, chosen per page with a before/after preview.
+3. **Compress:** this runs automatically after scanning.
+   * B&W pages use **lossless JBIG2**, from an encoder built into the app (≈45 % smaller than
+     CCITT G4). It never uses symbol matching, so characters can't be swapped.
+   * Gray and colour pages use JPEG. Quality is lowered first (95 → 40), and DPI only after that
+     (300 → 150). The app picks the highest quality that fits.
+   * It never goes below 150 DPI or JPEG quality 40. If the target can't be met it shows
+     **"Smallest readable size is X KB"** with *Save at X KB / Switch pages to B&W /
+     Let me pick pages to drop*.
+4. **Output:** `<name>_scanned.pdf` with no metadata, original → final size, a page preview,
+   and an **OCR readability check** that warns if any page drops below 90 % text similarity.
+
+## Install
+
+**Android:** download `ScanPress-android-arm64-v8a.apk` from Releases, open it, and allow
+"install unknown apps" when asked. Android 8.0 or newer. Output goes to
+`Downloads/ScanPress`.
+
+* Use `armeabi-v7a` for old 32-bit phones and `universal` if unsure (bigger download).
+* Every build is signed with the same key, so new versions install as updates.
+
+**Windows:** download `ScanPress-windows.exe` and run it. There's no installer. For the OCR
+readability check, also install [Tesseract](https://github.com/UB-Mannheim/tesseract/wiki).
+
+## Build it yourself
+
+* **Windows:** `desktop\build_exe.bat`. See [desktop/README.md](desktop/README.md).
+* **Android:** install JDK 17+ and the Android SDK, then run:
+  ```
+  cd android
+  ./gradlew :core:test :app:assembleRelease     # APKs in app/build/outputs/apk/release/
+  ./gradlew :app:connectedDebugAndroidTest      # on a connected phone/emulator
+  ```
+  For a Play Store build, sign with your own key by setting `SCANPRESS_KEYSTORE`,
+  `SCANPRESS_KEYSTORE_PASSWORD`, `SCANPRESS_KEY_ALIAS` and `SCANPRESS_KEY_PASSWORD`.
+  The committed `android/keystore/scanpress-sideload.jks` (password `scanpress`) is only for
+  sideloaded builds.
+
+## How it's tested (CI)
+
+| Job | What it checks |
+|---|---|
+| Android | Core unit tests: deskew, corner detection, shadow removal, 1-page & 5-page ≤ 100 KB, photo → smallest-readable-size, quality-before-DPI, and JBIG2 **byte-identical** to the desktop encoder. Generated PDFs are checked by qpdf, MuPDF, Poppler and Tesseract. Release APKs are built and linted. |
+| Android emulator | The real app on Android 14: generated text PDFs, a photo PDF and a phone photo go through scan → compress → save → ML Kit OCR check. Every screen is opened and screenshotted. |
+| Windows | Desktop pytest suite (incl. GUI and OCR), PyInstaller `ScanPress.exe`, the exe's `--selftest`, and a GUI launch check. |
+
+## Layout
+
+```
+desktop/   Python desktop app (Windows .exe via PyInstaller)
+android/
+  core/    platform-independent scan + compress engine (Kotlin + OpenCV), unit-tested on the JVM
+  app/     Android UI, PDF rendering, ML Kit OCR, saving/sharing
+  tools/   golden-file generator, PDF validator
+.github/workflows/build.yml   CI + releases
+```

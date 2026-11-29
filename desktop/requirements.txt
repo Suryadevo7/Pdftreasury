@@ -1,0 +1,9 @@
+# Runtime
+PySide6-Essentials>=6.6
+PyMuPDF>=1.24
+opencv-python-headless>=4.9   # headless: avoids a Qt clash with PySide6
+Pillow>=10.0
+numpy>=1.26
+pikepdf>=8.0
+pillow-heif>=0.16             # HEIC/HEIF phone photos
+pytesseract>=0.3.10           # optional OCR check (needs the Tesseract program)
