@@ -1,3 +1,5 @@
+@file:Suppress("ResourceType")   // RadioButtons get small fixed ids in code
+
 package com.pdftreasury.scanpress
 
 import android.content.Intent

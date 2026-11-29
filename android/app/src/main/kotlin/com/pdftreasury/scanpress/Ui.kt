@@ -139,6 +139,9 @@ abstract class ToolActivity : AppCompatActivity() {
         bottom.addView(progress, Ui.lp()); bottom.addView(r, Ui.lp())
         root.addView(bottom, Ui.lp())
         setContentView(root)
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { if (running) cancelJob() else goHome() }
+        })
         buildBody()
     }
 
@@ -149,8 +152,6 @@ abstract class ToolActivity : AppCompatActivity() {
         finish()
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() { if (running) cancelJob() else goHome() }
 
     fun setProgress(f: Double, msg: String) {
         progress.setProgressCompat((f.coerceIn(0.0, 1.0) * 1000).toInt(), true)

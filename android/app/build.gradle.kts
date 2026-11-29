@@ -70,6 +70,8 @@ android {
 
     lint {
         abortOnError = true
+        textReport = true
+        textOutput = file("stdout")
         checkReleaseBuilds = true
         disable += listOf("HardcodedText", "SetTextI18n", "GradleDependency", "NewerVersionAvailable",
             "AndroidGradlePluginVersion", "OldTargetApi", "MonochromeLauncherIcon", "ObsoleteSdkInt")

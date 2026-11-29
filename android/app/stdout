@@ -1,0 +1,245 @@
+/root/.gradle/caches/modules-2/files-2.1/org.bouncycastle/bcpkix-jdk15to18/1.72/32faf4d74dbc333fb3a7a6c80c30417cf888fc7a/bcpkix-jdk15to18-1.72.jar: Warning: checkClientTrusted is empty, which could cause insecure network traffic due to trusting arbitrary TLS/SSL certificates presented by peers [TrustAllX509TrustManager]
+/root/.gradle/caches/modules-2/files-2.1/org.bouncycastle/bcpkix-jdk15to18/1.72/32faf4d74dbc333fb3a7a6c80c30417cf888fc7a/bcpkix-jdk15to18-1.72.jar: Warning: checkClientTrusted is empty, which could cause insecure network traffic due to trusting arbitrary TLS/SSL certificates presented by peers [TrustAllX509TrustManager]
+/root/.gradle/caches/modules-2/files-2.1/org.bouncycastle/bcpkix-jdk15to18/1.72/32faf4d74dbc333fb3a7a6c80c30417cf888fc7a/bcpkix-jdk15to18-1.72.jar: Warning: checkServerTrusted is empty, which could cause insecure network traffic due to trusting arbitrary TLS/SSL certificates presented by peers [TrustAllX509TrustManager]
+
+   Explanation for issues of type "TrustAllX509TrustManager":
+   This check looks for X509TrustManager implementations whose
+   checkServerTrusted or checkClientTrusted methods do nothing (thus trusting
+   any certificate chain) which could result in insecure network traffic
+   caused by trusting arbitrary TLS/SSL certificates presented by peers.
+
+   https://goo.gle/TrustAllX509TrustManager
+
+/home/user/pdftreasury/android/app/src/main/AndroidManifest.xml:11: Warning: The attribute android:dataExtractionRules only applies for Android 12 and higher; since minSdkVersion is API 26 you should also set android:fullBackupContent [DataExtractionRules]
+        android:dataExtractionRules="@xml/data_extraction_rules"
+                                     ~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+   Explanation for issues of type "DataExtractionRules":
+   Before Android 12, the attributes android:allowBackup and
+   android:fullBackupContent were used to configure all forms of backup,
+   including cloud backups, device-to-device transfers and adb backup.
+
+   In Android 12 and higher, these attributes have been deprecated and will
+   only apply to cloud backups. You should instead use the attribute
+   android:dataExtractionRules, specifying an @xml resource that configures
+   which files to back up, for cloud backups and for device-to-device
+   transfers, separately. If your minSdkVersion supports older versions,
+   you'll still want to specify an android:fullBackupContent resource if the
+   default behavior is not right for your app.
+
+   https://developer.android.com/about/versions/12/backup-restore#xml-changes
+   https://goo.gle/DataExtractionRules
+
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/PdfToolsActivity.kt:138: Warning: It will always be more efficient to use more specific change events if you can. Rely on notifyDataSetChanged as a last resort. [NotifyDataSetChanged]
+        mergeGrid.adapter?.notifyDataSetChanged()
+        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/PdfToolsActivity.kt:201: Warning: It will always be more efficient to use more specific change events if you can. Rely on notifyDataSetChanged as a last resort. [NotifyDataSetChanged]
+            splitGrid.adapter?.notifyDataSetChanged()
+            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/PdfToolsActivity.kt:243: Warning: It will always be more efficient to use more specific change events if you can. Rely on notifyDataSetChanged as a last resort. [NotifyDataSetChanged]
+            override fun clearView(r: RecyclerView, vh: RecyclerView.ViewHolder) { super.clearView(r, vh); r.adapter?.notifyDataSetChanged() }
+                                                                                                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/ScanActivity.kt:186: Warning: It will always be more efficient to use more specific change events if you can. Rely on notifyDataSetChanged as a last resort. [NotifyDataSetChanged]
+        grid.adapter?.notifyDataSetChanged()
+        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+   Explanation for issues of type "NotifyDataSetChanged":
+   The RecyclerView adapter's onNotifyDataSetChanged method does not specify
+   what about the data set has changed, forcing any observers to assume that
+   all existing items and structure may no longer be valid. `LayoutManager`s
+   will be forced to fully rebind and relayout all visible views.
+
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/AndroidConverters.kt:120: Warning: Do not place Android context classes in static fields (static reference to AndroidConverters which has field app pointing to Context); this is a memory leak [StaticFieldLeak]
+/** Converters that need Android (PDF rendering, bitmaps, fonts, OCR). */
+^
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/AndroidConverters.kt:123: Warning: Do not place Android context classes in static fields; this is a memory leak [StaticFieldLeak]
+    private lateinit var app: Context
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+   Explanation for issues of type "StaticFieldLeak":
+   A static field will leak contexts.
+
+   Non-static inner classes have an implicit reference to their outer class.
+   If that outer class is for example a Fragment or Activity, then this
+   reference means that the long-running handler/loader/task will hold a
+   reference to the activity which prevents it from getting garbage
+   collected.
+
+   Similarly, direct field references to activities and fragments from these
+   longer running instances can cause leaks.
+
+   ViewModel classes should never point to Views or non-application Contexts.
+
+/home/user/pdftreasury/android/app/src/main/res/layout/activity_preview.xml:44: Warning: Nested weights are bad for performance [NestedWeights]
+            android:layout_weight="1"
+            ~~~~~~~~~~~~~~~~~~~~~~~~~
+
+   Explanation for issues of type "NestedWeights":
+   Layout weights require a widget to be measured twice. When a LinearLayout
+   with non-zero weights is nested inside another LinearLayout with non-zero
+   weights, then the number of measurements increase exponentially.
+
+/home/user/pdftreasury/android/app/src/main/res/values/colors.xml:4: Warning: The resource R.color.ok appears to be unused [UnusedResources]
+    <color name="ok">#1A7F37</color>
+           ~~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/res/values/colors.xml:5: Warning: The resource R.color.bad appears to be unused [UnusedResources]
+    <color name="bad">#C62828</color>
+           ~~~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/res/menu/main.xml:2: Warning: The resource R.menu.main appears to be unused [UnusedResources]
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+^
+
+   Explanation for issues of type "UnusedResources":
+   Unused resources make applications larger and slow down builds.
+
+
+   The unused resource check can ignore tests. If you want to include
+   resources that are only referenced from tests, consider packaging them in a
+   test source set instead.
+
+   You can include test sources in the unused resource check by setting the
+   system property lint.unused-resources.include-tests =true, and to exclude
+   them (usually for performance reasons), use
+   lint.unused-resources.exclude-tests =true.
+   ,
+
+   Available options:
+
+   **skip-libraries** (default is true):
+   Whether the unused resource check should skip reporting unused resources in libraries.
+
+   Many libraries will declare resources that are part of the library surface; other modules depending on the library will also reference the resources. To avoid reporting all these resources as unused (in the context of a library), the unused resource check normally skips reporting unused resources in libraries. Instead, run the unused resource check on the consuming app module (along with `checkDependencies=true`).
+
+   However, there are cases where you want to check that all the resources declared in a library are used; in that case, you can disable the skip option.
+
+   To configure this option, use a `lint.xml` file with an <option> like this:
+
+   ```xml
+   <lint>
+       <issue id="UnusedResources">
+           <option name="skip-libraries" value="true" />
+       </issue>
+   </lint>
+   ```
+
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/AndroidConverters.kt:210: Warning: Use the KTX function createBitmap instead? [UseKtx]
+        val b = if (fmt == Fmt.JPG && bmp.hasAlpha()) Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ARGB_8888).also {
+                                                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/DocPdf.kt:97: Warning: Use the KTX extension function Canvas.withClip instead? [UseKtx]
+                canvas.save()
+                ~~~~~~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/HomeActivity.kt:142: Warning: Use the KTX extension function String.toUri instead? [UseKtx]
+                setOnClickListener { Ui.open(this@HomeActivity, Uri.parse(r.uri), Files.mime(r.name)) }
+                                                                ~~~~~~~~~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:37: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        set(v) = p.edit().putInt("target_kb", v.coerceIn(10, 100_000)).apply()
+                 ~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:40: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        set(v) = p.edit().putString("mode", v.name).apply()
+                 ~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:43: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        set(v) = p.edit().putInt("min_dpi", v.coerceIn(150, 300)).apply()
+                 ~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:46: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        set(v) = p.edit().putBoolean("ocr", v).apply()
+                 ~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:49: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        set(v) = p.edit().putBoolean("corners", v).apply()
+                 ~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:52: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        set(v) = p.edit().putBoolean("jbig2", v).apply()
+                 ~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:56: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        set(v) = p.edit().putBoolean("per_page", v).apply()
+                 ~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:59: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        set(v) = p.edit().putString("engine", v).apply()
+                 ~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:62: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        set(v) = p.edit().putString("last_book", v).apply()
+                 ~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:75: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+            p.edit().putString("recent", a.toString()).apply()
+            ~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:148: Warning: Use the KTX function createBitmap instead? [UseKtx]
+                val bmp = Bitmap.createBitmap((wPt / 72 * d).toInt().coerceAtLeast(1),
+                          ^
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:160: Warning: Use the KTX function createBitmap instead? [UseKtx]
+                val bmp = Bitmap.createBitmap((page.width * s).toInt().coerceAtLeast(1),
+                          ^
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:217: Warning: Use the KTX function createBitmap instead? [UseKtx]
+        val bmp = Bitmap.createBitmap(rgba.cols(), rgba.rows(), Bitmap.Config.ARGB_8888)
+                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:226: Warning: Use the KTX extension function Bitmap.scale instead? [UseKtx]
+        return Bitmap.createScaledBitmap(bmp, (bmp.width * s).toInt().coerceAtLeast(1), (bmp.height * s).toInt().coerceAtLeast(1), true)
+               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Platform.kt:243: Warning: Use the KTX function createBitmap instead? [UseKtx]
+            val bmp = Bitmap.createBitmap((page.width * s).toInt().coerceAtLeast(1), (page.height * s).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/TranslateActivity.kt:109: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        getSharedPreferences("translate", MODE_PRIVATE).edit().putString("target", tgt).apply()
+        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Translation.kt:50: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+    fun put(ctx: Context, name: String, value: String) { runCatching { prefs(ctx).edit().putString(name, value).apply() } }
+                                                                       ~~~~~~~~~~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Translation.kt:301: Warning: Use the KTX extension function Canvas.withTranslation instead? [UseKtx]
+                            c.save(); c.translate(r.left, r.top); l.draw(c); c.restore()
+                            ~~~~~~~~
+
+   Explanation for issues of type "UseKtx":
+   The Android KTX libraries decorates the Android platform SDK as well as
+   various libraries with more convenient extension functions available from
+   Kotlin, allowing you to use default parameters, named parameters, and
+   more.
+
+   Available options:
+
+   **remove-defaults** (default is true):
+   Whether to skip arguments that match the defaults provided by the extension.
+
+   Extensions often provide default values for some of the parameters. For example:
+   ```kotlin
+   fun Path.readLines(charset: Charset = Charsets.UTF_8): List<String> { return Files.readAllLines(this, charset) }
+   ```
+   This lint check will by default automatically omit parameters that match the default, so if your code was calling
+
+   ```kotlin
+   Files.readAllLines(file, Charset.UTF_8)
+   ```
+   lint would replace this with
+   ```kotlin
+   file.readLines()
+   ```
+   rather than
+
+   ```kotlin
+   file.readLines(Charset.UTF_8
+   ```
+   You can turn this behavior off using this option.
+
+   To configure this option, use a `lint.xml` file with an <option> like this:
+
+   ```xml
+   <lint>
+       <issue id="UseKtx">
+           <option name="remove-defaults" value="true" />
+       </issue>
+   </lint>
+   ```
+
+   **require-present** (default is true):
+   Whether to only offer extensions already available.
+
+   This option lets you only have lint suggest extension replacements if those extensions are already available on the class path (in other words, you're already depending on the library containing the extension method.)
+
+   To configure this option, use a `lint.xml` file with an <option> like this:
+
+   ```xml
+   <lint>
+       <issue id="UseKtx">
+           <option name="require-present" value="true" />
+       </issue>
+   </lint>
+   ```
+
+0 errors, 35 warnings
