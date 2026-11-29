@@ -242,12 +242,15 @@ def xlsx_to_csv(src, out, ctx):
     import openpyxl
     wb = openpyxl.load_workbook(src, data_only=True, read_only=True)
     sheets = []
-    for ws in wb.worksheets:
-        buf = io.StringIO()
-        w = csv.writer(buf)
-        for row in ws.iter_rows(values_only=True):
-            w.writerow(["" if v is None else v for v in row])
-        sheets.append((ws.title, buf.getvalue()))
+    try:
+        for ws in wb.worksheets:
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            for row in ws.iter_rows(values_only=True):
+                w.writerow(["" if v is None else v for v in row])
+            sheets.append((ws.title, buf.getvalue()))
+    finally:
+        wb.close()          # read-only workbooks hold the file open (Windows can't move it)
     if len(sheets) == 1:
         with open(out, "w", encoding="utf-8-sig", newline="") as f:
             f.write(sheets[0][1])

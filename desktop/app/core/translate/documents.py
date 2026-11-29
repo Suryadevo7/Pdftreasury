@@ -568,11 +568,14 @@ def sample_segments(path: str, limit: int = 300) -> tuple[list[str], bool]:
     elif kind == "xlsx":
         import openpyxl
         wb = openpyxl.load_workbook(path, read_only=True)
-        for ws in wb.worksheets:
-            for row in ws.iter_rows(values_only=True):
-                segs += [v for v in row if isinstance(v, str) and v.strip() and not v.startswith("=")]
-                if len(segs) > limit:
-                    break
+        try:
+            for ws in wb.worksheets:
+                for row in ws.iter_rows(values_only=True):
+                    segs += [v for v in row if isinstance(v, str) and v.strip() and not v.startswith("=")]
+                    if len(segs) > limit:
+                        break
+        finally:
+            wb.close()
     elif kind == "pptx":
         from pptx import Presentation
         for slide in Presentation(path).slides:
