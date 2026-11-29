@@ -139,6 +139,15 @@ class OnDeviceTest {
         return Uri.fromFile(f)
     }
 
+    /** The exact sample PDFs the desktop tests use (desktop/app/samples.py, same seeds). */
+    private fun asset(name: String): Uri {
+        val f = File(dir, name)
+        InstrumentationRegistry.getInstrumentation().context.assets.open(name).use { inp ->
+            f.outputStream().use { inp.copyTo(it) }
+        }
+        return Uri.fromFile(f)
+    }
+
     // ---- helpers ----------------------------------------------------------------
     private fun waitFor(timeoutMs: Long = 300_000, cond: () -> Boolean) {
         val end = System.currentTimeMillis() + timeoutMs
@@ -173,7 +182,7 @@ class OnDeviceTest {
 
     // ---- tests -------------------------------------------------------------------
     @Test fun t1_onePageTextPdf() {
-        val job = runDoc(add(textPdf("text_1page.pdf", 1)))
+        val job = runDoc(add(asset("text_1page.pdf")))
         val info = "1 page: ${job.result.size} bytes ${job.result.summary()} checks=${job.checks.map { it.similarity }}"
         log(info)
         assertTrue(info, job.result.ok && job.saved)
@@ -183,7 +192,7 @@ class OnDeviceTest {
     }
 
     @Test fun t2_fivePageTextPdf() {
-        val job = runDoc(add(textPdf("text_5page.pdf", 5)))
+        val job = runDoc(add(asset("text_5page.pdf")))
         val info = "5 pages: ${job.result.size} bytes ${job.result.summary()} " +
             "pages=${job.result.pages.map { it.nbytes }} checks=${job.checks.map { it.similarity }}"
         log(info)
@@ -191,6 +200,23 @@ class OnDeviceTest {
         assertTrue(info, job.result.size <= 100 * 1024)
         assertEquals(info, 5, job.checks.size)
         assertTrue("readability: ${job.warnings}", job.checks.all { it.similarity != null && !it.warn })
+    }
+
+    /** Denser pages than the sample: if they can't fit, the app must offer the
+     *  smallest readable size, and saving it must give a readable file. */
+    @Test fun t2b_denseFivePagesSmallestReadable() {
+        val job = runDoc(add(textPdf("dense_5page.pdf", 5)))
+        log("dense 5 pages: ${job.result.size} bytes ${job.result.summary()} ok=${job.result.ok}")
+        if (!job.result.ok) {
+            assertFalse(job.saved)
+            assertEquals(150, job.result.bwDpi)
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { Session.saveSmallest(job) }
+            waitFor { job.saved && !Session.run.value.running }
+        }
+        assertTrue(job.saved)
+        assertEquals(5, job.checks.size)
+        assertTrue("readability: ${job.warnings} ${job.checks.map { it.similarity }}",
+            job.checks.all { it.similarity != null && !it.warn })
     }
 
     @Test fun t3_photoPageSmallestReadableSize() {
