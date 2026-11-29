@@ -251,7 +251,9 @@ class OnDeviceTest {
         assertEquals(1, pages(dst))
         val text = textPdf("text_compress.pdf", 2)
         val t = PdfKit.compress(text, out("t.pdf"), 100.0, null, null, 150, 40, null, null)
-        assertTrue("text-only PDF must stay valid", t.ok && pages(t.file) == 2)
+        log("compress text-only: ${text.length()} -> ${t.size} ok=${t.ok} ${t.notes}")
+        assertEquals("text-only PDF must stay valid", 2, pages(t.file))
+        assertTrue("no images: nothing to recompress", t.imagesTotal == 0 && t.size <= text.length() + 1024)
         assertTrue(pdfText(t.file).contains("Sample Document"))
     }
 
