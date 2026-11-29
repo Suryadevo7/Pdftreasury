@@ -174,19 +174,22 @@ class OnDeviceTest {
     // ---- tests -------------------------------------------------------------------
     @Test fun t1_onePageTextPdf() {
         val job = runDoc(add(textPdf("text_1page.pdf", 1)))
-        log("1 page: ${job.result.size} bytes ${job.result.summary()} checks=${job.checks.map { it.similarity }}")
-        assertTrue(job.result.ok && job.saved)
-        assertTrue(job.result.size <= 100 * 1024)
+        val info = "1 page: ${job.result.size} bytes ${job.result.summary()} checks=${job.checks.map { it.similarity }}"
+        log(info)
+        assertTrue(info, job.result.ok && job.saved)
+        assertTrue(info, job.result.size <= 100 * 1024)
         assertTrue(job.ocrRan)
         assertTrue("readability: ${job.warnings}", job.checks.all { it.similarity != null && !it.warn })
     }
 
     @Test fun t2_fivePageTextPdf() {
         val job = runDoc(add(textPdf("text_5page.pdf", 5)))
-        log("5 pages: ${job.result.size} bytes ${job.result.summary()} checks=${job.checks.map { it.similarity }}")
-        assertTrue(job.result.ok && job.saved)
-        assertTrue(job.result.size <= 100 * 1024)
-        assertEquals(5, job.checks.size)
+        val info = "5 pages: ${job.result.size} bytes ${job.result.summary()} " +
+            "pages=${job.result.pages.map { it.nbytes }} checks=${job.checks.map { it.similarity }}"
+        log(info)
+        assertTrue(info, job.result.ok && job.saved)
+        assertTrue(info, job.result.size <= 100 * 1024)
+        assertEquals(info, 5, job.checks.size)
         assertTrue("readability: ${job.warnings}", job.checks.all { it.similarity != null && !it.warn })
     }
 
@@ -195,7 +198,7 @@ class OnDeviceTest {
         doc.pages.forEach { it.mode = ScanMode.COLOR }
         val job = runDoc(doc)
         log("photo: ${job.result.size} bytes ${job.result.summary()}")
-        assertFalse(job.result.ok)
+        assertFalse("photo unexpectedly fit: ${job.result.size}", job.result.ok)
         assertFalse(job.saved)
         assertEquals(150, job.result.lossyDpi)
         assertEquals(40, job.result.quality)
@@ -211,10 +214,11 @@ class OnDeviceTest {
         val doc = add(phonePhoto("phone.jpg"))
         val p = doc.pages[0]
         log("phone corners found=${p.cornersFound} ${p.corners}")
-        assertTrue(p.cornersFound)
+        assertTrue("corners not found", p.cornersFound)
         val job = runDoc(doc)
-        log("phone: ${job.result.size} bytes ${job.result.summary()} checks=${job.checks.map { it.similarity }}")
-        assertTrue(job.result.ok && job.saved)
+        val info = "phone: ${job.result.size} bytes ${job.result.summary()} checks=${job.checks.map { it.similarity }}"
+        log(info)
+        assertTrue(info, job.result.ok && job.saved)
     }
 
     @Test fun t5_screensOpenAndScreenshots() {
