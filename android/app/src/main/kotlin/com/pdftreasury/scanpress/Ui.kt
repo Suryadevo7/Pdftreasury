@@ -167,10 +167,13 @@ abstract class ToolActivity : AppCompatActivity() {
         cancelBtn.isEnabled = true
         onBusy(true)
         setProgress(0.0, busyMsg)
+        askNotifications()
+        val app = applicationContext
+        WorkService.start(app, "$toolTitle: $busyMsg")
         job = lifecycleScope.launch {
             try {
                 val res = withContext(Dispatchers.Default) {
-                    work({ f, m -> runOnUiThread { setProgress(f, m) } }, { cancelled.get() })
+                    work({ f, m -> runOnUiThread { setProgress(f, m) }; WorkService.progress(app, toolTitle, m, f) }, { cancelled.get() })
                 }
                 setProgress(1.0, status.text.toString())
                 onDone(res)
@@ -182,10 +185,24 @@ abstract class ToolActivity : AppCompatActivity() {
                 setProgress(0.0, "Error: ${e.message ?: e.javaClass.simpleName}")
                 Ui.error(this@ToolActivity, e.message ?: e.javaClass.simpleName)
             } finally {
+                WorkService.stop(app)
                 cancelBtn.isEnabled = false
                 onBusy(false)
             }
         }
+    }
+
+    private val notifPermission = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { }
+
+    /** Progress of long jobs shows in a notification (Android 13+ asks once). */
+    private fun askNotifications() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return
+        val p = android.Manifest.permission.POST_NOTIFICATIONS
+        if (ContextCompat.checkSelfPermission(this, p) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences("ui", MODE_PRIVATE)
+        if (prefs.getBoolean("asked_notifications", false)) return
+        prefs.edit().putBoolean("asked_notifications", true).apply()
+        runCatching { notifPermission.launch(p) }
     }
 
     fun cancelJob() { cancelled.set(true) }
@@ -211,4 +228,30 @@ abstract class ToolActivity : AppCompatActivity() {
     fun previewPdf(file: File) {
         startActivity(Intent(this, FinalPreviewActivity::class.java).putExtra(FinalPreviewActivity.EXTRA_FILE, file.absolutePath))
     }
+}
+
+/**
+ * Thumbnails for lists of any length: rendered in the background only when a
+ * page scrolls into view, kept in a bounded cache (24 MB), dropped when old.
+ */
+class ThumbLoader(private val scope: kotlinx.coroutines.CoroutineScope) {
+    private val cache = object : android.util.LruCache<String, android.graphics.Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: android.graphics.Bitmap) = value.byteCount
+    }
+    private val worker = Dispatchers.IO.limitedParallelism(2)
+
+    fun bind(view: android.widget.ImageView, key: String, rotation: Int, load: () -> android.graphics.Bitmap?) {
+        view.tag = key
+        val hit = cache.get(key)
+        if (hit != null) { view.setImageBitmap(rotated(hit, rotation)); return }
+        view.setImageBitmap(null)
+        scope.launch {
+            val bmp = withContext(worker) { if (view.tag != key) null else runCatching { load() }.getOrNull() } ?: return@launch
+            cache.put(key, bmp)
+            if (view.tag == key) view.setImageBitmap(rotated(bmp, rotation))
+        }
+    }
+
+    private fun rotated(b: android.graphics.Bitmap, rotation: Int) = if (rotation % 360 == 0) b else
+        android.graphics.Bitmap.createBitmap(b, 0, 0, b.width, b.height, android.graphics.Matrix().apply { postRotate(rotation.toFloat()) }, true)
 }

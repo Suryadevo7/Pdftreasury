@@ -33,6 +33,8 @@ data class CompressSettings(
     /** false for big books: render each page from disk when needed instead of
      *  keeping its pixels in memory (only the small encodings are cached). */
     val cachePixels: Boolean = true,
+    /** big documents: keep encoded pages in files here instead of memory */
+    val spillDir: java.io.File? = null,
 ) {
     val targetBytes: Int get() = (targetKb * 1024).toInt()
 
@@ -50,7 +52,8 @@ data class PageReport(val index: Int, val mode: ScanMode, val kind: EncodedPage.
 
 class CompressResult(
     val ok: Boolean,
-    val data: ByteArray,
+    /** the PDF in memory (small jobs) ... */
+    private val bytes: ByteArray?,
     val targetBytes: Int,
     val bwDpi: Int?,
     val lossyDpi: Int?,
@@ -60,8 +63,11 @@ class CompressResult(
     /** per-page budget mode: 1-based pages that could not get under the budget */
     val overBudget: List<Int> = emptyList(),
     val perPageBudget: Boolean = false,
+    /** ... or streamed to this file (books of any length) */
+    val file: java.io.File? = null,
 ) {
-    val size: Int get() = data.size
+    val data: ByteArray get() = bytes ?: file!!.readBytes()
+    val size: Int get() = bytes?.size ?: file!!.length().toInt()
     val sizeKb: Double get() = size / 1024.0
 
     fun summary(): String {
@@ -120,8 +126,9 @@ private class PageCache(val page: CompressiblePage, val settings: CompressSettin
                 img.channels() == 3, pw, ph, d, quality)
         }
         if (owned) img.release()
-        enc[key] = ep
-        return ep
+        val kept = settings.spillDir?.let { ep.spilled(it) } ?: ep
+        enc[key] = kept
+        return kept
     }
 
     fun release() { pix.values.forEach { it.release() }; pix.clear() }
@@ -161,7 +168,7 @@ object Compressor {
     /** Per-page budget: every page gets its own highest DPI/quality under
      *  `budgetBytes` (pages that can't are listed in overBudget). */
     fun compressPerPage(pages: List<CompressiblePage>, budgetBytes: Int, settings: CompressSettings = CompressSettings(),
-                        progress: Progress? = null, cancel: CancelCheck? = null): CompressResult {
+                        progress: Progress? = null, cancel: CancelCheck? = null, out: java.io.File? = null): CompressResult {
         require(pages.isNotEmpty()) { "no pages" }
         val dpis = settings.dpiSteps()
         val per = budgetBytes - PAGE_OVERHEAD
@@ -185,16 +192,25 @@ object Compressor {
             c.release()
             encoded += ep
         }
-        val data = PdfWriter.build(encoded)
+        progress?.invoke(0.99, "Writing the PDF")
+        val data = emit(encoded, out)
         progress?.invoke(1.0, "Done")
         val reports = encoded.mapIndexed { k, ep -> PageReport(k, pages[k].mode, ep.kind, ep.dpi, ep.quality, ep.nbytes) }
-        return CompressResult(over.isEmpty(), data, budgetBytes, null, null, null, reports, 0, over, true)
+        return CompressResult(over.isEmpty(), data, budgetBytes, null, null, null, reports, 0, over, true, out)
     }
 
     const val PAGE_OVERHEAD = 420
 
+    /** In memory, or streamed into [out] (then null is returned). */
+    private fun emit(pages: List<EncodedPage>, out: java.io.File?): ByteArray? {
+        if (out == null) return PdfWriter.build(pages)
+        out.parentFile?.mkdirs()
+        out.outputStream().use { PdfWriter.write(pages, it) }
+        return null
+    }
+
     fun compress(pages: List<CompressiblePage>, settings: CompressSettings = CompressSettings(),
-                 progress: Progress? = null, cancel: CancelCheck? = null): CompressResult {
+                 progress: Progress? = null, cancel: CancelCheck? = null, out: java.io.File? = null): CompressResult {
         require(pages.isNotEmpty()) { "no pages" }
         fun check() { if (cancel?.invoke() == true) throw CancelledException() }
         val caches = pages.map { PageCache(it, settings) }
@@ -221,7 +237,7 @@ object Compressor {
                     if (hasBw) append("text $bw DPI ")
                     if (hasLossy) append("images $ld DPI q$q")
                 }.trim())
-                PdfWriter.build(assemble(bw, ld, q)).size
+                PdfWriter.size(assemble(bw, ld, q)).toInt()
             }
         }
 
@@ -266,11 +282,13 @@ object Compressor {
 
         check()
         val encoded = assemble(bwDpi, lossyDpi, quality)
-        val data = PdfWriter.build(encoded)
+        progress?.invoke(0.98, "Writing the PDF")
+        val data = emit(encoded, out)
         caches.forEach { it.release() }
         progress?.invoke(1.0, "Done")
         val reports = encoded.mapIndexed { k, ep -> PageReport(k, pages[k].mode, ep.kind, ep.dpi, ep.quality, ep.nbytes) }
-        return CompressResult(data.size <= target, data, target, bwDpi, lossyDpi, quality, reports, evals)
+        val total = data?.size?.toLong() ?: out!!.length()
+        return CompressResult(total <= target, data, target, bwDpi, lossyDpi, quality, reports, evals, file = out)
     }
 }
 

@@ -108,56 +108,9 @@ object Scanner {
     fun fullImageCorners(w: Int, h: Int): List<Point> = listOf(
         Point(0.0, 0.0), Point(w - 1.0, 0.0), Point(w - 1.0, h - 1.0), Point(0.0, h - 1.0))
 
-    /** Returns (corners in full-resolution pixels, found). */
-    fun detectDocumentCorners(img: Mat): Pair<List<Point>, Boolean> {
-        val (small, s) = resizeMax(img, 1000)
-        val gray = toGray(small).clone()
-        Imgproc.GaussianBlur(gray, gray, Size(5.0, 5.0), 0.0)
-        val areaImg = gray.rows().toDouble() * gray.cols()
-
-        val edges = Mat()
-        Imgproc.Canny(gray, edges, 50.0, 150.0)
-        Imgproc.dilate(edges, edges, Mat.ones(3, 3, CvType.CV_8U), Point(-1.0, -1.0), 2)
-        val otsu = Mat()
-        Imgproc.threshold(gray, otsu, 0.0, 255.0, Imgproc.THRESH_BINARY + Imgproc.THRESH_OTSU)
-        Imgproc.morphologyEx(otsu, otsu, Imgproc.MORPH_CLOSE, Mat.ones(9, 9, CvType.CV_8U))
-
-        val candidates = mutableListOf<Pair<Double, List<Point>>>()
-        for (emap in listOf(edges, otsu)) {
-            val contours = mutableListOf<MatOfPoint>()
-            Imgproc.findContours(emap, contours, Mat(), Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-            for (c in contours.sortedByDescending { Imgproc.contourArea(it) }.take(5)) {
-                val area = Imgproc.contourArea(c)
-                if (area < 0.2 * areaImg) continue
-                val c2f = MatOfPoint2f(*c.toArray())
-                val peri = Imgproc.arcLength(c2f, true)
-                var found = false
-                for (eps in doubleArrayOf(0.02, 0.03, 0.05)) {
-                    val approx = MatOfPoint2f()
-                    Imgproc.approxPolyDP(c2f, approx, eps * peri, true)
-                    val pts = approx.toArray()
-                    if (pts.size == 4 && Imgproc.isContourConvex(MatOfPoint(*pts))) {
-                        candidates += Imgproc.contourArea(approx) to pts.toList()
-                        found = true
-                        break
-                    }
-                }
-                if (!found && area > 0.3 * areaImg) {
-                    val rect = Imgproc.minAreaRect(c2f)
-                    val box = arrayOfNulls<Point>(4)
-                    rect.points(box)
-                    candidates += area * 0.9 to box.map { it!! }
-                }
-            }
-        }
-        val good = candidates.filter { it.first <= 0.98 * areaImg }
-        if (good.isEmpty()) return fullImageCorners(img.cols(), img.rows()) to false
-        val best = good.maxBy { it.first }.second
-        val corners = orderCorners(best.map { Point(it.x / s, it.y / s) }).map {
-            Point(it.x.coerceIn(0.0, img.cols() - 1.0), it.y.coerceIn(0.0, img.rows() - 1.0))
-        }
-        return corners to true
-    }
+    /** Returns (corners in full-resolution pixels, found). See [DocDetect]. */
+    fun detectDocumentCorners(img: Mat): Pair<List<Point>, Boolean> =
+        DocDetect.detect(img).let { it.corners to it.found }
 
     /** Perspective-flatten the quad given by corners (TL, TR, BR, BL). */
     fun warpDocument(img: Mat, corners: List<Point>): Mat {
@@ -169,7 +122,8 @@ object Scanner {
         val dst = MatOfPoint2f(Point(0.0, 0.0), Point(w - 1.0, 0.0), Point(w - 1.0, h - 1.0), Point(0.0, h - 1.0))
         val m = Imgproc.getPerspectiveTransform(src, dst)
         val out = Mat()
-        Imgproc.warpPerspective(img, out, m, Size(w.toDouble(), h.toDouble()), Imgproc.INTER_CUBIC, Core.BORDER_REPLICATE)
+        Imgproc.warpPerspective(img, out, m, Size(w.toDouble(), h.toDouble()), Imgproc.INTER_CUBIC, Core.BORDER_CONSTANT,
+            Scalar(255.0, 255.0, 255.0))     // parts cut off by the photo frame become white paper
         // trim a hair off each edge so no sliver of table survives
         val inset = (0.006 * min(w, h)).roundToInt()
         if (inset > 0 && w > 4 * inset && h > 4 * inset) {

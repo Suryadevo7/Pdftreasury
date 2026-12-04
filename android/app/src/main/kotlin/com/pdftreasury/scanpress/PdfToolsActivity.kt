@@ -37,7 +37,8 @@ class PdfToolsActivity : ToolActivity() {
     override val scrollBody = false
 
     // merge state: files in order, pages in order
-    data class MPage(val id: Int, val file: File, val index: Int, var rotation: Int = 0, var thumb: Bitmap? = null, var selected: Boolean = false)
+    data class MPage(val id: Int, val file: File, val index: Int, var rotation: Int = 0, var selected: Boolean = false)
+    private val thumbs by lazy { ThumbLoader(lifecycleScope) }
     private val mFiles = mutableListOf<File>()
     private val mPages = mutableListOf<MPage>()
     private var nextId = 0
@@ -107,7 +108,7 @@ class PdfToolsActivity : ToolActivity() {
         lifecycleScope.launch {
             val added = withContext(Dispatchers.IO) {
                 fs.flatMap { f ->
-                    runCatching { (0 until PdfKit.pageCount(this@PdfToolsActivity, f)).map { i -> MPage(nextId++, f, i, thumb = PdfKit.thumbnail(this@PdfToolsActivity, f, i, 240)) } }
+                    runCatching { (0 until PdfKit.pageCount(this@PdfToolsActivity, f)).map { i -> MPage(nextId++, f, i) } }
                         .getOrElse { e -> runOnUiThread { Ui.error(this@PdfToolsActivity, "${f.name}: ${e.message}") }; emptyList() }
                 }
             }
@@ -197,7 +198,7 @@ class PdfToolsActivity : ToolActivity() {
         lifecycleScope.launch {
             val n = withContext(Dispatchers.IO) { runCatching { PdfKit.pageCount(this@PdfToolsActivity, f) }.getOrDefault(0) }
             sName.text = "${f.name} · $n pages"
-            sPages += withContext(Dispatchers.IO) { (0 until n).map { MPage(it, f, it, thumb = PdfKit.thumbnail(this@PdfToolsActivity, f, it, 200)) } }
+            sPages += (0 until n).map { MPage(it, f, it) }
             splitGrid.adapter?.notifyDataSetChanged()
             validate()
         }
@@ -250,8 +251,7 @@ class PdfToolsActivity : ToolActivity() {
         override fun getItemCount() = items.size
         override fun onBindViewHolder(h: VH, pos: Int) {
             val p = items[pos]
-            val t = p.thumb
-            h.v.thumb.setImageBitmap(if (t != null && p.rotation != 0) Bitmap.createBitmap(t, 0, 0, t.width, t.height, Matrix().apply { postRotate(p.rotation.toFloat()) }, true) else t)
+            thumbs.bind(h.v.thumb, "${p.file.path}#${p.index}", p.rotation) { PdfKit.thumbnail(this@PdfToolsActivity, p.file, p.index, 240) }
             h.v.label.text = if (showFile) "${pos + 1} · ${p.file.name.take(12)} p${p.index + 1}" else "${p.index + 1}"
             (h.v.root as com.google.android.material.card.MaterialCardView).isChecked = p.selected
             h.v.root.strokeWidth = if (p.selected) Ui.dp(h.v.root.context, 3) else 0

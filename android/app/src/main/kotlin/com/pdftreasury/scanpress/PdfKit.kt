@@ -72,6 +72,22 @@ object PdfKit {
 
     fun openAny(ctx: Context, f: File): PDDocument = if (isImage(f)) imageDoc(ctx, f) else load(f)
 
+    /** Per page: true when it is a picture of paper (an image, no real text layer), so auto-crop may apply. */
+    fun photoPages(f: File): BooleanArray = runCatching {
+        load(f).use { doc ->
+            val strip = com.tom_roush.pdfbox.text.PDFTextStripper()
+            BooleanArray(doc.numberOfPages) { i ->
+                val page = doc.getPage(i)
+                val res = page.resources
+                val hasImage = res != null && res.xObjectNames.any { n -> runCatching { res.isImageXObject(n) }.getOrDefault(false) }
+                if (!hasImage) return@BooleanArray false
+                strip.startPage = i + 1; strip.endPage = i + 1
+                val text = runCatching { strip.getText(doc) }.getOrDefault("")
+                text.count { it.isLetterOrDigit() } < 20          // scanners' OCR layers aside, photos carry no text
+            }
+        }
+    }.getOrElse { BooleanArray(0) }
+
     fun pageCount(ctx: Context, f: File): Int = if (isImage(f)) 1 else Inputs.pdfPageCount(ctx, android.net.Uri.fromFile(f))
 
     fun thumbnail(ctx: Context, f: File, index: Int, maxSide: Int = 300): Bitmap =
@@ -191,6 +207,133 @@ object PdfKit {
         override fun shadingFill(shadingName: COSName) = Unit
     }
 
+    /** Every drawn image and its effective DPI, in a stable order. */
+    private fun findImages(doc: PDDocument, cancel: (() -> Boolean)?): Pair<Int, List<ImageUse>> {
+        val found = LinkedHashMap<COSStream, ImageUse>()
+        doc.pages.forEach { p -> if (cancel?.invoke() == true) throw CancelledException(); ImageFinder(p, found).processPage(p) }
+        return found.size to found.values.filter { u -> !u.image.isStencil && u.image.bitsPerComponent > 1 && u.image.cosObject.length >= 4 * 1024 }
+    }
+
+    /** The image at [d] DPI (never upscaled), decoded subsampled so huge scans fit in memory. */
+    private fun decodeAt(u: ImageUse, d: Int): Mat? = runCatching {
+        val img = u.image
+        val scale = min(1.0, d / max(u.effDpi, 1.0))
+        val sub = max(1, (1.0 / scale).toInt())
+        val bmp = img.getImage(android.graphics.Rect(0, 0, img.width, img.height), sub) ?: return null
+        val gray = img.colorSpace?.numberOfComponents == 1
+        val argb = if (bmp.config == Bitmap.Config.ARGB_8888) bmp else bmp.copy(Bitmap.Config.ARGB_8888, false).also { bmp.recycle() }
+        val rgb = Inputs.bitmapToRgb(argb); argb.recycle()
+        val m = if (gray) Mat().also { Imgproc.cvtColor(rgb, it, Imgproc.COLOR_RGB2GRAY); rgb.release() } else rgb
+        val tw = max(1.0, img.width * scale); val th = max(1.0, img.height * scale)
+        if (m.cols() > tw * 1.02) Mat().also { Imgproc.resize(m, it, org.opencv.core.Size(tw, th), 0.0, 0.0, Imgproc.INTER_AREA); m.release() } else m
+    }.getOrNull()
+
+    private fun replaceImage(s: COSStream, jpg: ByteArray, gray: Boolean) {
+        val dims = BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeByteArray(jpg, 0, jpg.size, it) }
+        s.createRawOutputStream().use { it.write(jpg) }
+        s.setItem(COSName.FILTER, COSName.DCT_DECODE)
+        s.setInt(COSName.WIDTH, dims.outWidth); s.setInt(COSName.HEIGHT, dims.outHeight)
+        s.setInt(COSName.BITS_PER_COMPONENT, 8)
+        s.setItem(COSName.COLORSPACE, if (gray) COSName.DEVICEGRAY else COSName.DEVICERGB)
+        s.removeItem(COSName.DECODE_PARMS); s.removeItem(COSName.DECODE)
+    }
+
+    /**
+     * Compress a PDF of any size. Memory holds one image at a time:
+     *  1. a sample of up to 16 images is encoded on a DPI x quality grid,
+     *  2. the total is predicted per (DPI, quality) from bytes-per-pixel,
+     *  3. the same "highest DPI, then highest quality that fits" rule picks one,
+     *  4. one pass re-encodes every image straight into the PDF; if the real
+     *     file is still over, quality steps down and the pass repeats.
+     */
+    private fun compressLarge(src: File, out: File, imagesTotal: Int, notes: MutableList<String>, targetKb: Double?, dpi: Int?, quality: Int?,
+                              minDpi: Int, minQuality: Int, progress: ((Double, String) -> Unit)?, cancel: (() -> Boolean)?): CompressResult {
+        fun check() { if (cancel?.invoke() == true) throw CancelledException() }
+        val target = targetKb?.let { (it * 1024).toInt() }
+        val floor = max(150, minDpi)
+        val dpis = (300 downTo floor step 25).toMutableList().also { if (it.last() != floor) it += floor }
+        val grid = listOf(95, 85, 75, 65, 55, 47, 40).filter { it >= minQuality }.let { if (minQuality !in it) it + minQuality else it }
+        var useDpi: Int; var useQ: Int; var ok = true
+
+        // measure on the original
+        val (orig, fixed, pixels, sampleSizes) = load(src).use { doc ->
+            strip(doc)
+            val (_, cands) = findImages(doc, cancel)
+            val orig = cands.map { it.image.cosObject.length }
+            doc.save(out)
+            val fixed = out.length() - orig.sum()
+            fun px(u: ImageUse, d: Int): Double { val s = min(1.0, d / max(u.effDpi, 1.0)); return u.image.width * s * u.image.height * s }
+            val pixels = cands.map { u -> dpis.associateWith { px(u, it) } }
+            val sample = if (cands.size <= 16) cands.indices.toList() else (0 until 16).map { it * (cands.size - 1) / 15 }.distinct()
+            val sizes = HashMap<Int, Map<Pair<Int, Int>, Int>>()
+            if (target != null) sample.forEachIndexed { k, i ->
+                check()
+                progress?.invoke(0.05 + 0.35 * k / sample.size, "Measuring image ${k + 1} of ${sample.size} (sample)")
+                val big = decodeAt(cands[i], dpis[0]) ?: return@forEachIndexed
+                val m = HashMap<Pair<Int, Int>, Int>()
+                for (d in dpis) {
+                    val s = min(1.0, d / max(cands[i].effDpi, 1.0)) / min(1.0, dpis[0] / max(cands[i].effDpi, 1.0))
+                    val r = if (s < 0.999) Mat().also { Imgproc.resize(big, it, org.opencv.core.Size(max(1.0, big.cols() * s), max(1.0, big.rows() * s)), 0.0, 0.0, Imgproc.INTER_AREA) } else big
+                    for (q in grid) m[d to q] = Encoders.jpeg(r, q).size
+                    if (r !== big) r.release()
+                }
+                big.release()
+                sizes[i] = m
+            }
+            Quad(orig, fixed, pixels, sizes)
+        }
+        fun sizeAt(m: Map<Pair<Int, Int>, Int>, d: Int, q: Int): Double {
+            val hi = grid.filter { it >= q }.minOrNull() ?: grid.max(); val lo = grid.filter { it <= q }.maxOrNull() ?: grid.min()
+            val a = m[d to hi]!!.toDouble(); val b = m[d to lo]!!.toDouble()
+            return if (hi == lo) a else b + (a - b) * (q - lo) / (hi - lo)
+        }
+        fun predict(d: Int, q: Int): Double {
+            val bpp = sampleSizes.entries.map { (i, m) -> sizeAt(m, d, q) / max(1.0, pixels[i][d]!!) }
+            val mean = if (bpp.isEmpty()) 0.0 else bpp.average()
+            return fixed + orig.indices.sumOf { i ->
+                val e = sampleSizes[i]?.let { sizeAt(it, d, q) } ?: (pixels[i][d]!! * mean)
+                if (e < 0.9 * orig[i]) e else orig[i].toDouble()
+            }
+        }
+        if (target == null) { useDpi = dpi ?: 150; useQ = quality ?: 65 }
+        else {
+            val best = Compressor.searchDpiQuality(dpis, minQuality, 95) { d, q -> predict(d, q) <= target * 0.97 }
+            if (best == null) { ok = false; useDpi = dpis.last(); useQ = minQuality } else { useDpi = best.first; useQ = best.second }
+        }
+
+        // one streaming pass (repeated with lower quality only if the real file is over)
+        var replaced: Int
+        while (true) {
+            replaced = 0
+            load(src).use { doc ->
+                strip(doc)
+                val (_, cands) = findImages(doc, cancel)
+                cands.forEachIndexed { i, u ->
+                    check()
+                    progress?.invoke(0.4 + 0.55 * i / max(1, cands.size), "Image ${i + 1} of ${cands.size}: ${useDpi} DPI, JPEG q$useQ")
+                    val m = decodeAt(u, useDpi) ?: return@forEachIndexed
+                    val jpg = Encoders.jpeg(m, useQ)
+                    val gray = m.channels() == 1
+                    m.release()
+                    if (jpg.size < 0.9 * u.image.cosObject.length) { replaceImage(u.image.cosObject, jpg, gray); replaced++ }
+                }
+                progress?.invoke(0.97, "Writing the PDF")
+                doc.save(out)
+            }
+            if (target == null || out.length() <= target || useQ <= minQuality) break
+            useQ = max(minQuality, useQ - 7)
+            notes += "re-encoded at JPEG q$useQ to get under the target"
+        }
+        if (target != null) ok = ok && out.length() <= target
+        if (target == null && out.length() >= src.length()) { src.copyTo(out, overwrite = true); notes += "the original was already smaller - kept the original" }
+        if (!ok) notes += "smallest readable size is ${out.length() / 1024} KB (images at ${dpis.last()} DPI / JPEG q$minQuality)"
+        notes += "fonts are not re-subset on Android (the Windows app does that too)"
+        progress?.invoke(1.0, "Done")
+        return CompressResult(ok, out, src.length(), target, useDpi, useQ, imagesTotal, replaced, notes)
+    }
+
+    private data class Quad(val orig: List<Long>, val fixed: Long, val pixels: List<Map<Int, Double>>, val sampleSizes: Map<Int, Map<Pair<Int, Int>, Int>>)
+
     private fun rawBytes(s: COSStream): ByteArray = runCatching { s.createRawInputStream().use { it.readBytes() } }.getOrDefault(ByteArray(0))
 
     private fun decode(img: PDImageXObject): Mat? = runCatching {
@@ -220,6 +363,12 @@ object PdfKit {
                 !u.image.isStencil && u.image.bitsPerComponent > 1 && rawBytes(u.image.cosObject).size >= 4 * 1024
             }
             if (found.size - candidates.size > 0) notes += "${found.size - candidates.size} image(s) left as they are (1-bit or tiny)"
+            // big PDFs (many images or many megapixels): estimate from a sample, then one streaming pass
+            val megapixels = candidates.sumOf { it.image.width.toDouble() * it.image.height } / 1e6
+            if (candidates.size > 24 || megapixels > 40) {
+                notes += "large PDF: ${candidates.size} images, ${megapixels.toInt()} MP - processed one image at a time"
+                return compressLarge(src, out, found.size, notes, targetKb, dpi, quality, minDpi, minQuality, progress, cancel)
+            }
             // remember each image exactly as it was, before anything changes
             data class Orig(val raw: ByteArray, val items: Map<COSName, com.tom_roush.pdfbox.cos.COSBase?>)
             val keys = listOf(COSName.FILTER, COSName.WIDTH, COSName.HEIGHT, COSName.BITS_PER_COMPONENT, COSName.COLORSPACE, COSName.DECODE_PARMS, COSName.DECODE)

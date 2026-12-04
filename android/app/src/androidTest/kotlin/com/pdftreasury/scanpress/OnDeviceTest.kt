@@ -204,7 +204,7 @@ class OnDeviceTest {
         val info = "1 page: ${r.size} bytes ${r.summary()}"
         log(info)
         assertTrue(info, r.ok && r.size <= 100 * 1024)
-        val checks = book.readability(ctx, r.data, null, null)
+        val checks = book.readability(ctx, r.file!!, null, null)
         log("readability $checks")
         assertTrue("readability $checks", checks.all { it != null && it >= com.pdftreasury.core.TextSimilarity.WARN_BELOW })
     }
@@ -396,5 +396,105 @@ class OnDeviceTest {
             assertEquals("shared.pdf", File(a.intent.getStringArrayListExtra(HomeActivity.EXTRA_FILES)!![0]).name)
             a.finish()
         }
+    }
+
+    // ---- auto-crop (document mode) ----------------------------------------------------------
+    @Test fun t11_autoCropPhotoAndPhotographedPdfPage() {
+        val book = Book.create(ctx, "autocrop")
+        val photo = file(phonePhoto("ac.jpg"))
+        val photoPdf = out("photographed.pdf")
+        PdfKit.imageDoc(ctx, photo).use { it.save(photoPdf) }               // a PDF made of phone photos
+        val typed = textPdf("typed.pdf", 1)                                  // a normal digital PDF
+        book.addFiles(ctx, listOf(file(phonePhoto("ac2.jpg")), photoPdf, typed))
+        val (a, _, _) = book.raw(ctx, book.pages[0])
+        val (b, _, _) = book.raw(ctx, book.pages[1])
+        val (c, _, _) = book.raw(ctx, book.pages[2])
+        log("auto-crop: photo ${a.cols()}x${a.rows()} ${book.pages[0].crop}, photographed pdf ${b.cols()}x${b.rows()} ${book.pages[1].crop} photo=${book.pages[1].photo}, typed ${c.cols()}x${c.rows()} '${book.pages[2].crop}' photo=${book.pages[2].photo}")
+        assertEquals("cropped", book.pages[0].crop)
+        assertEquals(true, book.pages[1].photo)
+        assertEquals("cropped", book.pages[1].crop)
+        assertEquals(false, book.pages[2].photo)
+        assertEquals("", book.pages[2].crop)
+        // the flattened page is the paper: portrait, and about letter-shaped (11/8.5 = 1.29)
+        val ratio = b.rows().toDouble() / b.cols()
+        assertTrue("ratio $ratio", ratio in 1.15..1.45)
+        assertEquals(612.0, c.cols() * 72.0 / 300, 2.0)               // the typed page is untouched
+        // switching auto-crop off rescans without cropping
+        book.changeAutoCrop(false)
+        assertTrue(book.pages.all { it.stale })
+        val (b2, _, _) = book.raw(ctx, book.pages[1])
+        assertTrue(b2.cols() > b.cols())
+        // manual corners on a PDF page win
+        book.changeAutoCrop(true)
+        book.setCorners(book.pages[1], listOf(org.opencv.core.Point(0.0, 0.0), org.opencv.core.Point(1000.0, 0.0), org.opencv.core.Point(1000.0, 1400.0), org.opencv.core.Point(0.0, 1400.0)))
+        val (b3, _, _) = book.raw(ctx, book.pages[1])
+        log("manual corners: ${b3.cols()}x${b3.rows()}")
+        assertTrue(kotlin.math.abs(b3.rows().toDouble() / b3.cols() - 1.4) < 0.05)
+        listOf(a, b, c, b2, b3).forEach { it.release() }
+    }
+
+    // ---- big documents ------------------------------------------------------------------------
+    /** A long PDF made quickly (vector text pages). */
+    private fun longPdf(name: String, pages: Int): File {
+        val doc = PdfDocument()
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 13f }
+        for (i in 1..pages) {
+            val page = doc.startPage(PdfDocument.PageInfo.Builder(612, 792, i).create())
+            page.canvas.drawColor(Color.WHITE)
+            page.canvas.drawText("Long document - page $i", 72f, 90f, p.apply { textSize = 20f })
+            p.textSize = 12f
+            for (l in 0 until 30) page.canvas.drawText(words.shuffled(Random(i * 100L + l)).take(9).joinToString(" "), 72f, 130f + l * 20, p)
+            doc.finishPage(page)
+        }
+        val f = File(dir, name)
+        f.outputStream().use { doc.writeTo(it) }
+        doc.close()
+        return f
+    }
+
+    @Test fun t12_bigBook150Pages() {
+        val src = longPdf("long150.pdf", 150)
+        val book = Book.create(ctx, "big")
+        book.addFiles(ctx, listOf(src))
+        assertEquals(150, book.pages.size)
+        val t0 = System.currentTimeMillis()
+        val rt = Runtime.getRuntime()
+        var peak = 0L
+        val r = book.finish(ctx, 40.0, true, Session.settings.compressSettings(), { _, _ ->
+            peak = maxOf(peak, rt.totalMemory() - rt.freeMemory())
+        }, null)
+        log("150-page book: ${r.size / 1024} KB in ${(System.currentTimeMillis() - t0) / 1000}s ok=${r.ok} peak heap ${peak / 1048576} MB of ${rt.maxMemory() / 1048576} MB")
+        assertNotNull(r.file)
+        assertEquals(150, pages(r.file!!))
+        assertTrue("heap ${peak / 1048576} MB", peak < rt.maxMemory() / 2)
+        // the reopened book knows all its pages are done
+        assertTrue(Book.open(ctx, book.id).pages.none { it.stale })
+        // and it saves by streaming
+        val (uri, _) = Output.saveFile(ctx, r.file!!, "big_test.pdf")
+        val n = ctx.contentResolver.openInputStream(uri)!!.use { it.skip(Long.MAX_VALUE) }
+        assertEquals(r.file!!.length(), n)
+    }
+
+    @Test fun t13_compressPdfWithManyImages() {
+        // 30 photo pages -> the large-PDF path (one image in memory at a time)
+        val doc = PdfDocument()
+        val img = noisePhoto(1400, 1800)
+        for (i in 1..30) {
+            val page = doc.startPage(PdfDocument.PageInfo.Builder(612, 792, i).create())
+            page.canvas.drawBitmap(img, null, android.graphics.RectF(36f, 36f, 576f, 756f), null)
+            page.canvas.drawText("photo page $i", 40f, 30f, Paint())
+            doc.finishPage(page)
+        }
+        val src = File(dir, "many_images.pdf")
+        src.outputStream().use { doc.writeTo(it) }
+        doc.close()
+        val dst = out("many_small.pdf")
+        val r = PdfKit.compress(src, dst, 1500.0, null, null, 150, 40, null, null)
+        log("30 images: ${src.length() / 1024} KB -> ${r.size / 1024} KB ok=${r.ok} ${r.summary()} ${r.notes}")
+        assertTrue(r.notes.any { it.startsWith("large PDF") })
+        assertEquals(30, pages(dst))
+        assertTrue(r.size < src.length())
+        if (r.ok) assertTrue(r.size <= 1500 * 1024)
+        assertTrue(pdfText(dst).contains("photo page 7"))
     }
 }

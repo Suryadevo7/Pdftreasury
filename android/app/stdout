@@ -10,7 +10,7 @@
 
    https://goo.gle/TrustAllX509TrustManager
 
-/home/user/pdftreasury/android/app/src/main/AndroidManifest.xml:11: Warning: The attribute android:dataExtractionRules only applies for Android 12 and higher; since minSdkVersion is API 26 you should also set android:fullBackupContent [DataExtractionRules]
+/home/user/pdftreasury/android/app/src/main/AndroidManifest.xml:16: Warning: The attribute android:dataExtractionRules only applies for Android 12 and higher; since minSdkVersion is API 26 you should also set android:fullBackupContent [DataExtractionRules]
         android:dataExtractionRules="@xml/data_extraction_rules"
                                      ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -30,16 +30,16 @@
    https://developer.android.com/about/versions/12/backup-restore#xml-changes
    https://goo.gle/DataExtractionRules
 
-/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/PdfToolsActivity.kt:138: Warning: It will always be more efficient to use more specific change events if you can. Rely on notifyDataSetChanged as a last resort. [NotifyDataSetChanged]
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/PdfToolsActivity.kt:139: Warning: It will always be more efficient to use more specific change events if you can. Rely on notifyDataSetChanged as a last resort. [NotifyDataSetChanged]
         mergeGrid.adapter?.notifyDataSetChanged()
         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/PdfToolsActivity.kt:201: Warning: It will always be more efficient to use more specific change events if you can. Rely on notifyDataSetChanged as a last resort. [NotifyDataSetChanged]
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/PdfToolsActivity.kt:202: Warning: It will always be more efficient to use more specific change events if you can. Rely on notifyDataSetChanged as a last resort. [NotifyDataSetChanged]
             splitGrid.adapter?.notifyDataSetChanged()
             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/PdfToolsActivity.kt:243: Warning: It will always be more efficient to use more specific change events if you can. Rely on notifyDataSetChanged as a last resort. [NotifyDataSetChanged]
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/PdfToolsActivity.kt:244: Warning: It will always be more efficient to use more specific change events if you can. Rely on notifyDataSetChanged as a last resort. [NotifyDataSetChanged]
             override fun clearView(r: RecyclerView, vh: RecyclerView.ViewHolder) { super.clearView(r, vh); r.adapter?.notifyDataSetChanged() }
                                                                                                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/ScanActivity.kt:186: Warning: It will always be more efficient to use more specific change events if you can. Rely on notifyDataSetChanged as a last resort. [NotifyDataSetChanged]
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/ScanActivity.kt:231: Warning: It will always be more efficient to use more specific change events if you can. Rely on notifyDataSetChanged as a last resort. [NotifyDataSetChanged]
         grid.adapter?.notifyDataSetChanged()
         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -185,6 +185,9 @@
 /home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Translation.kt:301: Warning: Use the KTX extension function Canvas.withTranslation instead? [UseKtx]
                             c.save(); c.translate(r.left, r.top); l.draw(c); c.restore()
                             ~~~~~~~~
+/home/user/pdftreasury/android/app/src/main/kotlin/com/pdftreasury/scanpress/Ui.kt:204: Warning: Use the KTX extension function SharedPreferences.edit instead? [UseKtx]
+        prefs.edit().putBoolean("asked_notifications", true).apply()
+        ~~~~~~~~~~~~
 
    Explanation for issues of type "UseKtx":
    The Android KTX libraries decorates the Android platform SDK as well as
@@ -242,4 +245,4 @@
    </lint>
    ```
 
-0 errors, 35 warnings
+0 errors, 36 warnings

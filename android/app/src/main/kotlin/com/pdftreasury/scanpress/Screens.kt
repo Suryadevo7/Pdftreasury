@@ -178,11 +178,12 @@ class CornerActivity : AppCompatActivity() {
         val ctx = applicationContext
         lifecycleScope.launch {
             val (bmp, full, auto) = withContext(Dispatchers.Default) {
-                val src = Uri.fromFile(book.abs(page.source))
-                val full = Inputs.loadBitmap(ctx, src)                     // same decode the scanner uses
-                val shown = Inputs.scaled(full, 1600)
-                val auto = page.corners ?: Scanner.detectDocumentCorners(Inputs.bitmapToRgb(full)).first
-                Triple(shown, full.width, auto)
+                val img = book.sourceImage(ctx, page)                     // the exact picture the scanner crops
+                val auto = page.corners ?: com.pdftreasury.core.DocDetect.detect(img).corners
+                val fullW = img.cols()
+                val shown = Inputs.scaled(Inputs.matToBitmap(img), 1600)
+                img.release()
+                Triple(shown, fullW, auto)
             }
             scaleToFull = full.toDouble() / bmp.width
             b.cornerView.bitmap = bmp
@@ -194,10 +195,11 @@ class CornerActivity : AppCompatActivity() {
                 if (!ok) b.msg.text = "No clear document edges found - adjust by hand."
             }
             chip("Whole image") { setCorners(Scanner.fullImageCorners(bmp.width, bmp.height)) }
+            chip("Automatic (reset)") { book.setCorners(page, null); setResult(RESULT_OK); finish() }
         }
         b.done.setOnClickListener {
             if (b.cornerView.bitmap != null) {
-                book.setCorners(page.source, Scanner.orderCorners(b.cornerView.corners.map { Point(it.x * scaleToFull, it.y * scaleToFull) }))
+                book.setCorners(page, Scanner.orderCorners(b.cornerView.corners.map { Point(it.x * scaleToFull, it.y * scaleToFull) }))
             }
             setResult(RESULT_OK); finish()
         }

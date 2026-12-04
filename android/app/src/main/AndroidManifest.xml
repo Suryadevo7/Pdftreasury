@@ -4,6 +4,11 @@
     <!-- online translation engines and the one-time ML Kit model download -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- long jobs (big books, big PDFs) keep running with a progress notification -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
         android:name=".ScanPressApp"
@@ -42,15 +47,25 @@
                 <data android:mimeType="application/pdf" />
             </intent-filter>
         </activity>
-        <activity android:name=".CompressActivity" android:exported="false" />
-        <activity android:name=".PdfToolsActivity" android:exported="false" />
-        <activity android:name=".ScanActivity" android:exported="false" />
-        <activity android:name=".ConvertActivity" android:exported="false" />
-        <activity android:name=".TranslateActivity" android:exported="false" />
+        <activity android:name=".CompressActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+        <activity android:name=".PdfToolsActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+        <activity android:name=".ScanActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+        <activity android:name=".ConvertActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+        <activity android:name=".TranslateActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
         <activity android:name=".PagePreviewActivity" android:exported="false" />
         <activity android:name=".CornerActivity" android:exported="false" />
         <activity android:name=".FinalPreviewActivity" android:exported="false" />
         <activity android:name=".SettingsActivity" android:exported="false" />
+
+        <service
+            android:name=".WorkService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

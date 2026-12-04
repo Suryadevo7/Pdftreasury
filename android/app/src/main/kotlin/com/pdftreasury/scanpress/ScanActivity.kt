@@ -54,7 +54,24 @@ class ScanActivity : ToolActivity() {
     private var finishing = false
     private var cameraFile: File? = null
     private var continuous = false
-    private val thumbs = HashMap<String, Bitmap>()
+    // thumbnails for books of any length: a bounded cache (decoded again when scrolled back to)
+    private val thumbs = object : android.util.LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+    private lateinit var autoCrop: MaterialSwitch
+
+    /** Google's document scanner (Play services): live edge detection, auto-capture,
+     *  crop and rotate - the same "document mode" as phone cameras. Unlimited pages. */
+    private val docScan = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        val res = com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult.fromActivityResultIntent(r.data)
+        if (r.resultCode == RESULT_OK && res != null) {
+            val uris = res.pages?.map { it.imageUri } ?: emptyList()
+            lifecycleScope.launch {
+                val files = withContext(Dispatchers.IO) { uris.mapNotNull { runCatching { Files.copyToCache(this@ScanActivity, it, "camera") }.getOrNull() } }
+                addFiles(files, cropped = true)
+            }
+        }
+    }
 
     private val pick = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         uris.forEach { runCatching { contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
@@ -78,8 +95,13 @@ class ScanActivity : ToolActivity() {
         body.addView(top)
         val inp = Ui.row(this)
         inp.addView(Ui.button(this, "＋ Add pages", primary = true) { pick.launch(arrayOf("image/*", "application/pdf")) })
-        inp.addView(Ui.button(this, "📷 Camera") { continuous = true; launchCamera() })
+        inp.addView(Ui.button(this, "📷 Scan with camera") { launchDocumentCamera() })
         body.addView(inp)
+        autoCrop = MaterialSwitch(this).apply {
+            text = "Auto-crop pages (document mode)"; isChecked = true
+            setOnCheckedChangeListener { _, on -> book?.let { if (it.autoCrop != on) { it.changeAutoCrop(on); refresh(); kick() } } }
+        }
+        body.addView(autoCrop)
         two = MaterialSwitch(this).apply { text = "Two pages per photo (open book)"; setOnCheckedChangeListener { _, on -> book?.let { it.twoPerPhoto = on; it.save() } } }
         body.addView(two)
         grid = RecyclerView(this).apply { layoutManager = GridLayoutManager(this@ScanActivity, maxOf(3, resources.configuration.screenWidthDp / 120)); adapter = Adapter() }
@@ -126,13 +148,14 @@ class ScanActivity : ToolActivity() {
     // ---- books ---------------------------------------------------------------------------
     private fun newBook(): Book = Book.create(this).also { b ->
         b.defaultMode = settings.defaultMode.name; b.twoPerPhoto = two.isChecked; b.save()
-        book = b; selected.clear(); thumbs.clear(); settings.lastBook = b.id; refresh()
+        b.autoCrop = autoCrop.isChecked
+        book = b; selected.clear(); thumbs.evictAll(); settings.lastBook = b.id; refresh()
     }
 
     fun reload(id: String) {
         val b = runCatching { Book.open(this, id) }.getOrElse { Ui.error(this, "Could not open the book: ${it.message}"); return }
-        book = b; settings.lastBook = id; thumbs.clear()
-        two.isChecked = b.twoPerPhoto
+        book = b; settings.lastBook = id; thumbs.evictAll()
+        two.isChecked = b.twoPerPhoto; autoCrop.isChecked = b.autoCrop
         budget.check(if (b.budgetPerPage) 2 else 1); kb.setText(b.targetKb.toInt().toString())
         refresh()
     }
@@ -145,13 +168,32 @@ class ScanActivity : ToolActivity() {
     }
 
     // ---- adding pages ------------------------------------------------------------------------
-    fun addFiles(files: List<File>) {
+    fun addFiles(files: List<File>, cropped: Boolean = false) {
         if (files.isEmpty()) return
         val b = book ?: newBook()
         lifecycleScope.launch {
-            withContext(Dispatchers.IO) { runCatching { b.addFiles(this@ScanActivity, files, two.isChecked, settings.defaultMode.name) }.onFailure { e -> runOnUiThread { Ui.error(this@ScanActivity, e.message ?: "Could not add") } } }
+            withContext(Dispatchers.IO) { runCatching { b.addFiles(this@ScanActivity, files, two.isChecked, settings.defaultMode.name, cropped) }.onFailure { e -> runOnUiThread { Ui.error(this@ScanActivity, e.message ?: "Could not add") } } }
             refresh(); kick()
         }
+    }
+
+    private fun launchDocumentCamera() {
+        val opts = com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(true)
+            .setResultFormats(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+            .setScannerMode(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.SCANNER_MODE_BASE)   // our own clean-up runs after
+            .build()
+        runCatching {
+            com.google.mlkit.vision.documentscanner.GmsDocumentScanning.getClient(opts).getStartScanIntent(this)
+                .addOnSuccessListener { docScan.launch(androidx.activity.result.IntentSenderRequest.Builder(it).build()) }
+                .addOnFailureListener { cameraFallback() }
+        }.onFailure { cameraFallback() }
+    }
+
+    /** No Play services document scanner: the phone's camera app, auto-cropped by ScanPress. */
+    private fun cameraFallback() {
+        Ui.toast(this, "Document camera not available - using the camera app; pages are auto-cropped")
+        continuous = true; launchCamera()
     }
 
     private fun launchCamera() {
@@ -179,7 +221,10 @@ class ScanActivity : ToolActivity() {
         val b = book
         title.text = b?.title ?: "No book open - add pages to start one"
         selected.retainAll(b?.pages?.map { it.id }?.toSet() ?: emptySet())
-        count.text = b?.let { "${it.pages.size} page(s) · ${it.pages.count { p -> !p.stale }} scanned · saved automatically" } ?: ""
+        count.text = b?.let { bk ->
+            val cropped = bk.pages.count { p -> !p.stale && (p.crop == "cropped" || p.cropped) }
+            "${bk.pages.size} page(s) · ${bk.pages.count { p -> !p.stale }} scanned · $cropped auto-cropped (✂) · saved automatically"
+        } ?: ""
         finishBtn.isEnabled = b != null && b.pages.isNotEmpty() && !finishing
         val modes = selected.mapNotNull { id -> b?.pages?.firstOrNull { it.id == id }?.mode }.toSet()
         for (i in 0 until modeChips.childCount) (modeChips.getChildAt(i) as Chip).isChecked = modes.size == 1 && ScanMode.entries[i].name in modes
@@ -190,7 +235,8 @@ class ScanActivity : ToolActivity() {
         if (p.thumb.isEmpty() || p.stale) return null
         val f = book!!.abs(p.thumb)
         val key = "${p.id}:${f.lastModified()}"
-        return thumbs.getOrPut(key) { BitmapFactory.decodeFile(f.absolutePath) ?: return null }
+        thumbs.get(key)?.let { return it }
+        return (BitmapFactory.decodeFile(f.absolutePath) ?: return null).also { thumbs.put(key, it) }
     }
 
     inner class Adapter : RecyclerView.Adapter<Adapter.VH>() {
@@ -201,7 +247,10 @@ class ScanActivity : ToolActivity() {
             val p = book!!.pages[pos]
             val t = thumb(p)
             h.v.thumb.setImageBitmap(if (t != null && p.rotation != 0) Bitmap.createBitmap(t, 0, 0, t.width, t.height, Matrix().apply { postRotate(90f * p.rotation) }, true) else t)
-            val state = when { p.status == "error" -> "⚠ error"; p.stale -> "scanning…"; else -> ScanMode.fromName(p.mode).label }
+            val state = when {
+                p.status == "error" -> "⚠ error"; p.stale -> "scanning…"
+                else -> ScanMode.fromName(p.mode).label + when { p.corners != null -> " · ⌗"; p.crop == "cropped" || p.cropped -> " · ✂"; else -> "" }
+            }
             h.v.label.text = "${pos + 1}${when (p.half) { "L" -> " (left)"; "R" -> " (right)"; else -> "" }} · $state"
             val sel = p.id in selected
             h.v.root.strokeWidth = if (sel) Ui.dp(h.v.root.context, 3) else 0
@@ -227,7 +276,7 @@ class ScanActivity : ToolActivity() {
     private fun editCorners() {
         val b = book ?: return
         val p = selected.singleOrNull()?.let { b.page(it) }
-        if (p == null || p.kind != "image") { Ui.toast(this, "Select one photo page to adjust its corners"); return }
+        if (p == null) { Ui.toast(this, "Select one page to adjust its crop corners"); return }
         corners.launch(Intent(this, CornerActivity::class.java).putExtra(CornerActivity.EXTRA_BOOK, b.id).putExtra(CornerActivity.EXTRA_PAGE, p.id))
     }
 
@@ -250,7 +299,7 @@ class ScanActivity : ToolActivity() {
         val check = settings.ocrCheck
         run("Building the PDF…", { progress, cancel ->
             val r = b.finish(this, target, perPage, settings.compressSettings(), { f, m -> progress(if (check) f * 0.85 else f, m) }, cancel)
-            lastChecks = if (check && r.ok) b.readability(this, r.data, { f, m -> progress(0.85 + 0.15 * f, m) }, cancel) else emptyList()
+            lastChecks = if (check && r.ok) b.readability(this, r.file!!, { f, m -> progress(0.85 + 0.15 * f, m) }, cancel) else emptyList()
             r
         }) { r ->
             finishing = false; refresh(); finished(r, false)
@@ -270,7 +319,7 @@ class ScanActivity : ToolActivity() {
     private fun finished(r: CompressResult, force: Boolean) {
         val b = book ?: return
         if (!r.ok && !force) { tooLarge(r); return }
-        val out = Files.work(this, "${b.title}.pdf").apply { writeBytes(r.data) }
+        val out = r.file!!
         val (uri, where) = saveOutput(out)
         setProgress(1.0, "✅ ${b.pages.size} pages → ${Ui.human(r.size.toLong())} (${r.summary()}). Saved to $where")
         MaterialAlertDialogBuilder(this).setTitle("Your book is ready")

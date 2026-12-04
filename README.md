@@ -30,8 +30,20 @@ All five tools are on Android, with a few differences:
   Google Cloud or DeepL in Settings and add your API key. Keys are stored encrypted.
   * PDFs keep their layout: the page stays as a picture with the text removed, and the
     translation is drawn back in the same boxes. There's also a side-by-side bilingual PDF.
-* **Scan & Compress:** there is no watch folder. Instead you can shoot pages continuously with
-  the camera, or *Share → ScanPress*. Books are saved as you go, so you can resume them from Home.
+* **Scan & Compress:**
+  * **📷 Scan with camera** opens Google's document scanner, the same "document mode" as phone
+    cameras: live edge detection, auto-capture, crop and rotate, as many pages as you like. On
+    phones without it, the normal camera app is used and ScanPress auto-crops each photo.
+  * **Auto-crop (document mode)** finds the sheet of paper in every photo, and in PDF pages that
+    are photos of paper, then flattens it. Each side is fitted to the paper's real edge, so
+    corners land within a couple of pixels. Typed (digital) PDF pages are never cropped.
+    Pages that were cropped show ✂ in the grid; ⌗ adjusts the corners of any page.
+  * **Unlimited pages:** books live on disk, pages are processed one at a time, and the final PDF
+    is streamed to a file, so 1000+ page books and very large PDFs don't run out of memory. Long
+    jobs keep going with the screen off and show their progress in a notification.
+  * There is no watch folder. Instead, use the camera or *Share → ScanPress*. Books are saved as
+    you go, so you can resume them from Home.
+* **Compress PDF** handles large PDFs (hundreds of images) one image at a time.
 
 ## What it does
 

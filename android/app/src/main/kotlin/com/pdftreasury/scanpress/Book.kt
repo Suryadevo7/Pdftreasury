@@ -38,14 +38,22 @@ class BookPage(
     var processed: String = "",
     var thumb: String = "",
     var key: String = "",
+    /** already cropped by the document camera: never auto-cropped again */
+    var cropped: Boolean = false,
+    /** PDF page that is a photo/scan (no text layer): auto-crop applies. null = not checked yet */
+    var photo: Boolean? = null,
+    /** what auto-crop did, for the UI: "" | "cropped" | "full" */
+    var crop: String = "",
 ) {
-    fun scanKey(): String = "$mode|$half|" + (corners?.joinToString(";") { "%.1f,%.1f".format(it.x, it.y) } ?: "-")
-    val stale: Boolean get() = status != "scanned" || key != scanKey()
+    fun scanKey(auto: Boolean = true): String = "$mode|$half|$auto|" + (corners?.joinToString(";") { "%.1f,%.1f".format(it.x, it.y) } ?: "-")
+    var autoCrop = true                       // set by the book
+    val stale: Boolean get() = status != "scanned" || key != scanKey(autoCrop)
 
     fun toJson() = JSONObject().apply {
         put("id", id); put("source", source); put("kind", kind); put("index", index); put("half", half ?: JSONObject.NULL)
         put("mode", mode); put("rotation", rotation); put("status", status); put("error", error); put("dpi", dpi)
-        put("processed", processed); put("thumb", thumb); put("key", key)
+        put("processed", processed); put("thumb", thumb); put("key", key); put("cropped", cropped); put("crop", crop)
+        photo?.let { put("photo", it) }
         corners?.let { c -> put("corners", JSONArray(c.map { JSONArray(listOf(it.x, it.y)) })) }
         sizePt?.let { put("size", JSONArray(listOf(it.first, it.second))) }
     }
@@ -57,7 +65,8 @@ class BookPage(
             o.optJSONArray("corners")?.let { a -> (0 until a.length()).map { val p = a.getJSONArray(it); Point(p.getDouble(0), p.getDouble(1)) } },
             o.optString("status", "pending"), o.optString("error"), o.optDouble("dpi", 0.0),
             o.optJSONArray("size")?.let { it.getDouble(0) to it.getDouble(1) },
-            o.optString("processed"), o.optString("thumb"), o.optString("key"))
+            o.optString("processed"), o.optString("thumb"), o.optString("key"), o.optBoolean("cropped"),
+            if (o.has("photo")) o.getBoolean("photo") else null, o.optString("crop"))
     }
 }
 
@@ -73,7 +82,13 @@ class Book private constructor(val dir: File) {
     var budgetPerPage = false
     var targetKb = 100.0
     var defaultMode = ScanMode.BW.name
-    val pages = mutableListOf<BookPage>()
+    /** document-mode auto-crop of photos and photographed PDF pages */
+    var autoCrop = true
+        set(v) { field = v; pages.forEach { it.autoCrop = v } }
+    val pages = object : ArrayList<BookPage>() {
+        override fun add(element: BookPage): Boolean { element.autoCrop = autoCrop; return super.add(element) }
+        override fun addAll(elements: Collection<BookPage>): Boolean { elements.forEach { it.autoCrop = autoCrop }; return super.addAll(elements) }
+    }
 
     companion object {
         fun root(ctx: Context) = File(ctx.filesDir, "books").apply { mkdirs() }
@@ -92,6 +107,7 @@ class Book private constructor(val dir: File) {
             val o = JSONObject(File(b.dir, "book.json").readText())
             b.title = o.optString("title", "Book"); b.twoPerPhoto = o.optBoolean("two"); b.budgetPerPage = o.optBoolean("per_page")
             b.targetKb = o.optDouble("target_kb", 100.0); b.defaultMode = o.optString("mode", ScanMode.BW.name)
+            b.autoCrop = o.optBoolean("auto_crop", true)
             val a = o.getJSONArray("pages")
             for (i in 0 until a.length()) b.pages += BookPage.fromJson(a.getJSONObject(i))
             // a page interrupted mid-scan is simply scanned again
@@ -109,7 +125,7 @@ class Book private constructor(val dir: File) {
     fun save() {
         val o = JSONObject().put("app", "ScanPress").put("version", 1).put("title", title).put("two", twoPerPhoto)
             .put("per_page", budgetPerPage).put("target_kb", targetKb).put("mode", defaultMode)
-            .put("pages", JSONArray(pages.map { it.toJson() }))
+            .put("auto_crop", autoCrop).put("pages", JSONArray(pages.map { it.toJson() }))
         val tmp = File(dir, "book.json.tmp")
         tmp.writeText(o.toString(1))
         tmp.renameTo(File(dir, "book.json"))
@@ -119,18 +135,21 @@ class Book private constructor(val dir: File) {
 
     // ---- adding pages (always appended) -----------------------------------
     @Synchronized
-    fun addFiles(ctx: Context, files: List<File>, two: Boolean = twoPerPhoto, mode: String = defaultMode): List<BookPage> {
+    fun addFiles(ctx: Context, files: List<File>, two: Boolean = twoPerPhoto, mode: String = defaultMode, cropped: Boolean = false): List<BookPage> {
         val new = mutableListOf<BookPage>()
         for (f in files) {
             val ext = f.extension.lowercase()
             val rel = "sources/${UUID.randomUUID().toString().take(12)}.$ext"
-            f.copyTo(abs(rel), overwrite = true)
+            // files the app itself just received (picked, shared, camera) are moved, not copied:
+            // a 1 GB PDF needs 1 GB of space, not 2
+            val temp = f.absolutePath.startsWith(ctx.cacheDir.absolutePath) && (f.path.contains("/inbox/") || f.path.contains("/camera/"))
+            if (!(temp && f.renameTo(abs(rel)))) f.copyTo(abs(rel), overwrite = true)
             if (ext == "pdf") {
                 val n = Inputs.pdfPageCount(ctx, Uri.fromFile(abs(rel)))
                 repeat(n) { new += BookPage(UUID.randomUUID().toString().take(12), rel, "pdf", it, mode = mode) }
             } else if (two) {
-                for (h in listOf("L", "R")) new += BookPage(UUID.randomUUID().toString().take(12), rel, "image", 0, h, mode)
-            } else new += BookPage(UUID.randomUUID().toString().take(12), rel, "image", 0, mode = mode)
+                for (h in listOf("L", "R")) new += BookPage(UUID.randomUUID().toString().take(12), rel, "image", 0, h, mode, cropped = cropped)
+            } else new += BookPage(UUID.randomUUID().toString().take(12), rel, "image", 0, mode = mode, cropped = cropped)
         }
         pages += new
         save()
@@ -147,19 +166,57 @@ class Book private constructor(val dir: File) {
     @Synchronized fun rotate(ids: Set<String>, d: Int) { pages.filter { it.id in ids }.forEach { it.rotation = ((it.rotation + d) % 4 + 4) % 4 }; save() }
     @Synchronized fun setMode(ids: Set<String>, m: String) { pages.filter { it.id in ids && it.mode != m }.forEach { it.mode = m; it.status = "pending" }; save() }
     @Synchronized fun rescan(ids: Set<String>) { pages.filter { it.id in ids }.forEach { it.status = "pending" }; save() }
-    @Synchronized fun setCorners(source: String, c: List<Point>?) {
-        pages.filter { it.source == source }.forEach { it.corners = c; it.status = "pending" }; save()
+    /** Manual corners (in [sourceImage] pixels) for a photo (both halves) or one PDF page. null = automatic. */
+    @Synchronized fun setCorners(p: BookPage, c: List<Point>?) {
+        pages.filter { it.source == p.source && (it.kind == "image" || it.index == p.index) }.forEach { it.corners = c; it.status = "pending" }; save()
     }
 
+    @Synchronized fun changeAutoCrop(on: Boolean) { autoCrop = on; save() }
+
     fun pending() = synchronized(this) { pages.filter { it.stale } }
+
+    // ---- auto-crop ---------------------------------------------------------------------------
+    private val photoPages = HashMap<String, BooleanArray>()
+
+    /** Is this PDF page a photo or scan of paper (no text layer)? Checked once per PDF. */
+    fun isPhotoPage(p: BookPage): Boolean {
+        p.photo?.let { return it }
+        val flags = synchronized(photoPages) { photoPages.getOrPut(p.source) { PdfKit.photoPages(abs(p.source)) } }
+        synchronized(this) { pages.filter { it.source == p.source && it.kind == "pdf" }.forEach { it.photo = flags.getOrElse(it.index) { false } } }
+        save()
+        return p.photo == true
+    }
+
+    /** The page's picture before cropping (photo, or PDF page at 300 DPI); corners are in its pixels. */
+    fun sourceImage(ctx: Context, p: BookPage): Mat =
+        if (p.kind == "pdf") Inputs.renderPdfPage(ctx, Uri.fromFile(abs(p.source)), p.index, Scanner.BASE_DPI).first
+        else Inputs.bitmapToRgb(Inputs.loadBitmap(ctx, Uri.fromFile(abs(p.source))))
+
+    /** Corners to flatten with: manual ones, else auto-detected (when on and it applies), else null. */
+    fun cropCorners(p: BookPage, img: Mat): List<Point>? {
+        p.corners?.let { return it }
+        if (!autoCrop || p.cropped || (p.kind == "pdf" && !isPhotoPage(p))) { p.crop = ""; return null }
+        val r = com.pdftreasury.core.DocDetect.detect(img)
+        val area = org.opencv.imgproc.Imgproc.contourArea(org.opencv.core.MatOfPoint2f(*r.corners.toTypedArray())) / (img.cols().toDouble() * img.rows())
+        // a PDF page that is already just the paper (flatbed scan) stays as it is
+        val use = r.found && (p.kind == "image" || (r.confidence >= 0.35 && area < 0.93))
+        p.crop = if (use) "cropped" else "full"
+        return if (use) r.warpCorners else null
+    }
 
     // ---- scanning: straight to disk ------------------------------------------------------
     /** The unprocessed page image (RGB) at <= 300 DPI, before rotation. */
     fun raw(ctx: Context, p: BookPage): Triple<Mat, Double, Pair<Double, Double>> {
         val src = abs(p.source)
-        if (p.kind == "pdf") return Inputs.renderPdfPage(ctx, Uri.fromFile(src), p.index, Scanner.BASE_DPI)
+        if (p.kind == "pdf") {
+            val r = Inputs.renderPdfPage(ctx, Uri.fromFile(src), p.index, Scanner.BASE_DPI)
+            val corners = cropCorners(p, r.first) ?: return r
+            val (flat, dpi) = Scanner.photoToPage(r.first, corners)
+            if (flat !== r.first) r.first.release()
+            return Triple(flat, dpi, ScannedPage.sizeFor(flat, dpi))
+        }
         val photo = Inputs.bitmapToRgb(Inputs.loadBitmap(ctx, Uri.fromFile(src)))
-        val corners = p.corners ?: Scanner.detectDocumentCorners(photo).let { (c, found) -> if (found) c else null }
+        val corners = cropCorners(p, photo)
         val img: Mat
         val dpi: Double
         if (p.half != null) {
@@ -188,7 +245,7 @@ class Book private constructor(val dir: File) {
             p.thumb = "thumbs/${p.id}.jpg"
             Imgcodecs.imwrite(abs(p.thumb).absolutePath, dispBgr, MatOfInt(Imgcodecs.IMWRITE_JPEG_QUALITY, 85))
             res.base.release()
-            p.dpi = dpi; p.sizePt = size; p.key = p.scanKey(); p.status = "scanned"; p.error = ""
+            p.dpi = dpi; p.sizePt = size; p.key = p.scanKey(autoCrop); p.status = "scanned"; p.error = ""
         } catch (e: Throwable) {
             p.status = "error"; p.error = e.message ?: e.javaClass.simpleName
         }
@@ -235,16 +292,22 @@ class Book private constructor(val dir: File) {
         if (pending().isNotEmpty()) scanPending(ctx, { f, m -> progress?.invoke(0.3 * f, m) }, cancel)
         val bad = pages.withIndex().filter { it.value.status != "scanned" }.map { it.index + 1 }
         require(bad.isEmpty()) { "Page(s) $bad could not be scanned - rescan or delete them" }
-        val settings = base.copy(targetKb = targetKb, cachePixels = false)
+        // any number of pages: pixels come from disk one page at a time, encodings
+        // wait in a temp folder, and the PDF is streamed straight into a file
+        val spill = File(ctx.cacheDir, "spill/$id").apply { deleteRecursively(); mkdirs() }
+        val out = File(File(ctx.cacheDir, "books-out").apply { mkdirs() }, "${title.replace(Regex("[\\\\/:*?\"<>|]"), "_")}.pdf")
+        val settings = base.copy(targetKb = targetKb, cachePixels = false, spillDir = spill)
         val sub: (Double, String) -> Unit = { f, m -> progress?.invoke(0.3 + 0.7 * f, m) }
         val disk = pages.map { DiskPage(it) }
-        return if (perPage) Compressor.compressPerPage(disk, (targetKb * 1024).toInt(), settings, sub, cancel)
-        else Compressor.compress(disk, settings, sub, cancel)
+        try {
+            return if (perPage) Compressor.compressPerPage(disk, (targetKb * 1024).toInt(), settings, sub, cancel, out)
+            else Compressor.compress(disk, settings, sub, cancel, out)
+        } finally { spill.deleteRecursively() }
     }
 
     /** On-device OCR of each scan vs. the same page of the finished PDF (null = too little text to judge). */
-    fun readability(ctx: Context, data: ByteArray, progress: ((Double, String) -> Unit)?, cancel: (() -> Boolean)?, maxPages: Int = 40): List<Double?> =
-        PdfBytesRenderer(ctx, data).use { r ->
+    fun readability(ctx: Context, pdf: File, progress: ((Double, String) -> Unit)?, cancel: (() -> Boolean)?, maxPages: Int = 40): List<Double?> =
+        PdfBytesRenderer(pdf).use { r ->
             (0 until minOf(r.pageCount, pages.size, maxPages)).map { i ->
                 if (cancel?.invoke() == true) throw com.pdftreasury.core.CancelledException()
                 progress?.invoke(i.toDouble() / minOf(r.pageCount, maxPages), "Checking readability of page ${i + 1}")

@@ -263,9 +263,14 @@ object Ocr {
 object Output {
     /** Save into Downloads/ScanPress (Android 10+) or the app's documents folder.
      *  Returns (content uri to open/share, human readable location). */
-    fun saveFile(ctx: Context, file: File, name: String = file.name): Pair<Uri, String> = save(ctx, name, file.readBytes(), Files.mime(name))
+    fun save(ctx: Context, name: String, data: ByteArray, mime: String = "application/pdf"): Pair<Uri, String> =
+        write(ctx, name, mime) { it.write(data) }
 
-    fun save(ctx: Context, name: String, data: ByteArray, mime: String = "application/pdf"): Pair<Uri, String> {
+    /** Streams the file (any size) into Downloads/ScanPress. */
+    fun saveFile(ctx: Context, file: File, name: String = file.name): Pair<Uri, String> =
+        write(ctx, name, Files.mime(name)) { out -> file.inputStream().use { it.copyTo(out, 256 * 1024) } }
+
+    private fun write(ctx: Context, name: String, mime: String, body: (java.io.OutputStream) -> Unit): Pair<Uri, String> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
@@ -276,7 +281,7 @@ object Output {
             val resolver = ctx.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: error("Could not create the output file")
-            resolver.openOutputStream(uri)!!.use { it.write(data) }
+            resolver.openOutputStream(uri)!!.use(body)
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
@@ -284,7 +289,7 @@ object Output {
         }
         val dir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "ScanPress").apply { mkdirs() }
         val f = File(dir, name)
-        f.writeBytes(data)
+        f.outputStream().use(body)
         val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
         return uri to f.absolutePath
     }
