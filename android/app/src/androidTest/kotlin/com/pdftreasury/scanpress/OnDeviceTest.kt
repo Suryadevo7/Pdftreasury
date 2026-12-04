@@ -61,6 +61,7 @@ class OnDeviceTest {
         Session.settings.useJbig2 = true
         Session.settings.defaultMode = ScanMode.BW
         Session.settings.translateEngine = "mlkit"
+        Session.settings.strictSize = true
         // no permission dialog covering the screens under test
         if (android.os.Build.VERSION.SDK_INT >= 33) runCatching {
             InstrumentationRegistry.getInstrumentation().uiAutomation
@@ -503,5 +504,24 @@ class OnDeviceTest {
         assertTrue(r.size < src.length())
         if (r.ok) assertTrue(r.size <= 1500 * 1024)
         assertTrue(pdfText(dst).contains("photo page 7"))
+    }
+
+    @Test fun t14_strictSizeAlwaysMeetsTheTarget() {
+        // a photographed page in grayscale at 100 KB per page (the case that used to stop at "smallest readable size")
+        val book = Book.create(ctx, "strict")
+        book.addFiles(ctx, listOf(file(phonePhoto("strict.jpg"))))
+        book.setMode(book.pages.map { it.id }.toSet(), ScanMode.GRAY.name)
+        val r = book.finish(ctx, 40.0, true, Session.settings.compressSettings(), null, null)
+        log("strict book 40 KB/page: ${r.size} ok=${r.ok} below=${r.belowReadable} ${r.pages.map { it.nbytes }}")
+        assertTrue(r.ok && r.pages.all { it.nbytes <= 40 * 1024 })
+        // Compress PDF: photo page and a text-only PDF (fonts can't shrink: pages become images)
+        val photo = PdfKit.compress(file(photoPdf("strict_photo.pdf")), out("strict_photo_small.pdf"), 60.0, null, null, 150, 40, null, null, strict = true)
+        log("strict compress photo 60 KB: ${photo.size} ok=${photo.ok} ${photo.notes}")
+        assertTrue(photo.ok && photo.size <= 60 * 1024)
+        val text = textPdf("strict_text.pdf", 2)
+        val t = PdfKit.compress(text, out("strict_text_small.pdf"), 50.0, null, null, 150, 40, null, null, strict = true)
+        log("strict compress text ${text.length()} -> ${t.size} ok=${t.ok} ${t.notes}")
+        assertTrue(t.ok && t.size <= 50 * 1024)
+        assertEquals(2, pages(t.file))
     }
 }

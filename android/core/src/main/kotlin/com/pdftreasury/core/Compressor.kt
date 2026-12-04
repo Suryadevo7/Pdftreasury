@@ -35,6 +35,9 @@ data class CompressSettings(
     val cachePixels: Boolean = true,
     /** big documents: keep encoded pages in files here instead of memory */
     val spillDir: java.io.File? = null,
+    /** strict size: when the readable floor (150 DPI / q40) is still too big, keep
+     *  going below it (lower DPI and JPEG quality) until the target is met */
+    val strict: Boolean = false,
 ) {
     val targetBytes: Int get() = (targetKb * 1024).toInt()
 
@@ -44,6 +47,18 @@ data class CompressSettings(
         val steps = (hi downTo lo step 25).toMutableList()
         if (steps.last() != lo) steps += lo
         return steps
+    }
+
+    /** Below-readable steps for [strict] mode, best first: quality drops at the
+     *  floor DPI, then the DPI drops, then quality again at the lowest DPI. */
+    fun strictSteps(): List<Pair<Int, Int>> {
+        val floor = dpiSteps().last()
+        val out = ArrayList<Pair<Int, Int>>()
+        for (q in listOf(35, 30, 25, 20)) if (q < minQuality) out += floor to q
+        for (d in listOf(135, 120, 110, 100, 90, 80, 72, 64, 56, 50, 44, 38, 32, 27, 22, 18, 15, 12, 10, 8))
+            if (d < floor) out += d to 20
+        for (q in listOf(15, 10, 5)) out += 8 to q
+        return out
     }
 }
 
@@ -65,6 +80,8 @@ class CompressResult(
     val perPageBudget: Boolean = false,
     /** ... or streamed to this file (books of any length) */
     val file: java.io.File? = null,
+    /** strict mode had to go below the readable floor to meet the target */
+    val belowReadable: Boolean = false,
 ) {
     val data: ByteArray get() = bytes ?: file!!.readBytes()
     val size: Int get() = bytes?.size ?: file!!.length().toInt()
@@ -174,11 +191,12 @@ object Compressor {
         val per = budgetBytes - PAGE_OVERHEAD
         val encoded = ArrayList<EncodedPage>()
         val over = ArrayList<Int>()
+        val below = ArrayList<Int>()
         pages.forEachIndexed { i, p ->
             if (cancel?.invoke() == true) throw CancelledException()
             progress?.invoke(i.toDouble() / pages.size, "Compressing page ${i + 1}/${pages.size}")
             val c = PageCache(p, settings)
-            val ep = if (!c.lossy) {
+            var ep = if (!c.lossy) {
                 val k = firstTrue(dpis.size) { c.encode(dpis[it].toDouble(), null).nbytes <= per }
                 c.encode(dpis[k ?: (dpis.size - 1)].toDouble(), null).also { if (k == null) over += i + 1 }
             } else {
@@ -189,6 +207,14 @@ object Compressor {
                 val (d, q) = found ?: (dpis.last() to settings.minQuality)
                 c.encode(d.toDouble(), q)
             }
+            if (settings.strict && over.lastOrNull() == i + 1) {
+                val steps = settings.strictSteps()
+                val enc = { k: Int -> c.encode(steps[k].first.toDouble(), if (c.lossy) steps[k].second else null) }
+                val k = firstTrue(steps.size) { enc(it).nbytes <= per }
+                ep = enc(k ?: (steps.size - 1))
+                below += i + 1
+                if (k != null) over.removeAt(over.size - 1)
+            }
             c.release()
             encoded += ep
         }
@@ -196,7 +222,7 @@ object Compressor {
         val data = emit(encoded, out)
         progress?.invoke(1.0, "Done")
         val reports = encoded.mapIndexed { k, ep -> PageReport(k, pages[k].mode, ep.kind, ep.dpi, ep.quality, ep.nbytes) }
-        return CompressResult(over.isEmpty(), data, budgetBytes, null, null, null, reports, 0, over, true, out)
+        return CompressResult(over.isEmpty(), data, budgetBytes, null, null, null, reports, 0, over, true, out, below.isNotEmpty())
     }
 
     const val PAGE_OVERHEAD = 420
@@ -279,6 +305,16 @@ object Compressor {
             }
         }
         if (tooLarge && hasBw) bwDpi = dpis.last()
+        var below = false
+        if (tooLarge && settings.strict) {
+            // B&W pages follow the DPI of each step; photo pages take its DPI and quality
+            val steps = settings.strictSteps()
+            val k = firstTrue(steps.size) { fits(steps[it].first, steps[it].first, steps[it].second) } ?: (steps.size - 1)
+            val (d, q) = steps[k]
+            if (hasBw) bwDpi = d
+            if (hasLossy) { lossyDpi = d; quality = q }
+            below = true
+        }
 
         check()
         val encoded = assemble(bwDpi, lossyDpi, quality)
@@ -288,7 +324,7 @@ object Compressor {
         progress?.invoke(1.0, "Done")
         val reports = encoded.mapIndexed { k, ep -> PageReport(k, pages[k].mode, ep.kind, ep.dpi, ep.quality, ep.nbytes) }
         val total = data?.size?.toLong() ?: out!!.length()
-        return CompressResult(total <= target, data, target, bwDpi, lossyDpi, quality, reports, evals, file = out)
+        return CompressResult(total <= target, data, target, bwDpi, lossyDpi, quality, reports, evals, file = out, belowReadable = below)
     }
 }
 

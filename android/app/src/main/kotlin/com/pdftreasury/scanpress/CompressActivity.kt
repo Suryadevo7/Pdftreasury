@@ -82,7 +82,7 @@ class CompressActivity : ToolActivity() {
                 val out = Files.work(this, "${f.nameWithoutExtension}_compressed.pdf")
                 runCatching {
                     PdfKit.compress(f, out, target, p.dpi, p.quality, settings.minDpi, 40,
-                        { x, m -> progress((i + x) / todo.size, "[${i + 1}/${todo.size}] ${f.name}: $m") }, cancel)
+                        { x, m -> progress((i + x) / todo.size, "[${i + 1}/${todo.size}] ${f.name}: $m") }, cancel, settings.strictSize)
                 }.fold({ f to it }, { e -> if (e is com.pdftreasury.core.CancelledException) throw e; f to e })
             }
         }) { done -> show(done) }
@@ -103,7 +103,7 @@ class CompressActivity : ToolActivity() {
                     "Share" to { Ui.share(this, res.file) }))
             } else {
                 results.addView(resultCard(src.name,
-                    "⛔ Smallest readable size is ${res.size / 1024} KB (target ${res.targetBytes!! / 1024} KB). Nothing was saved yet.\n" + res.notes.joinToString(" · "),
+                    "⛔ Smallest ${if (settings.strictSize) "possible" else "readable"} size is ${res.size / 1024} KB (target ${res.targetBytes!! / 1024} KB). Nothing was saved yet.\n" + res.notes.joinToString(" · "),
                     "Save at ${res.size / 1024} KB" to { val (u, w) = saveOutput(res.file); Ui.toast(this, "Saved to $w"); Ui.open(this, u, "application/pdf") },
                     "Preview" to { previewPdf(res.file) }))
             }

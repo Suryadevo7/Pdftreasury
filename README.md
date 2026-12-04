@@ -41,6 +41,11 @@ All five tools are on Android, with a few differences:
   * **Unlimited pages:** books live on disk, pages are processed one at a time, and the final PDF
     is streamed to a file, so 1000+ page books and very large PDFs don't run out of memory. Long
     jobs keep going with the screen off and show their progress in a notification.
+  * **Strict size (on by default, Settings):** the target KB is always met. If the readable floor
+    (150 DPI / JPEG q40) is still too big, quality and DPI keep dropping until the file fits, and
+    the result warns that text may be hard to read. In Compress PDF, if text, fonts and drawings
+    alone are over the target, the pages are turned into images to fit. Turn it off to stop at the
+    smallest readable size instead.
   * There is no watch folder. Instead, use the camera or *Share → ScanPress*. Books are saved as
     you go, so you can resume them from Home.
 * **Compress PDF** handles large PDFs (hundreds of images) one image at a time.

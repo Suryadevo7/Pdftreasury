@@ -62,6 +62,7 @@ object TestSupport {
     /** A detailed "photograph" (multi-scale noise + shapes), compresses badly. */
     fun photo(w: Int, h: Int, seed: Long = 7): Mat {
         val r = Random(seed)
+        Core.setRNGSeed(seed.toInt())          // same pixels whatever ran before (randu uses OpenCV's global RNG)
         val acc = Mat(h, w, CvType.CV_32FC3, Scalar(0.0, 0.0, 0.0))
         for ((scale, amp) in listOf(64 to 90.0, 16 to 50.0, 4 to 40.0, 2 to 35.0, 1 to 40.0)) {
             val sw = maxOf(2, w / scale); val sh = maxOf(2, h / scale)

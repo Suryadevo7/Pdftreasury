@@ -97,6 +97,27 @@ class CoreTest {
         File(TestSupport.outDir, "text_5page.pdf").writeBytes(r.data)
     }
 
+    @Test fun strictSizeAlwaysMeetsTheTarget() {
+        // the same photo that can't be readable in 100 KB: strict mode goes below the floor
+        val photo = TestSupport.scanned(TestSupport.photo(2400, 3000), ScanMode.COLOR)
+        val r = Compressor.compress(listOf(photo), CompressSettings(strict = true))
+        println("strict photo: ${"%.1f".format(r.sizeKb)} KB ${r.summary()} below=${r.belowReadable}")
+        assertTrue(r.ok && r.size <= TARGET && r.belowReadable)
+        // and keeps as much quality as fits: one step better would not fit
+        val gray = TestSupport.scanned(TestSupport.photo(2400, 3000, 3), ScanMode.GRAY)
+        val tiny = Compressor.compress(listOf(gray), CompressSettings(targetKb = 20.0, strict = true))
+        println("strict gray 20 KB: ${"%.1f".format(tiny.sizeKb)} KB ${tiny.summary()}")
+        assertTrue(tiny.ok && tiny.size <= 20 * 1024)
+        // per-page: every page under its own budget, even B&W text at a tiny budget
+        val pages = (1..3L).map { TestSupport.scanned(TestSupport.textPage(it), ScanMode.BW) } + photo
+        val pp = Compressor.compressPerPage(pages, 12 * 1024, CompressSettings(strict = true))
+        println("strict per-page 12 KB: ${pp.pages.map { it.nbytes / 1024 }} below=${pp.belowReadable}")
+        assertTrue(pp.ok && pp.overBudget.isEmpty() && pp.pages.all { it.nbytes <= 12 * 1024 })
+        // readable results are not touched by strict mode
+        val easy = Compressor.compress(pages.take(1), CompressSettings(strict = true))
+        assertTrue(easy.ok && !easy.belowReadable && easy.bwDpi!! >= 150)
+    }
+
     @Test fun photoPageReportsSmallestReadableSize() {
         val page = TestSupport.scanned(TestSupport.photo(2400, 3000), ScanMode.COLOR)
         val r = Compressor.compress(listOf(page))

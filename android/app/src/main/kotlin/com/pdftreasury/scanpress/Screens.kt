@@ -271,6 +271,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var target: EditText
     private lateinit var mode: RadioGroup
     private lateinit var minDpi: Spinner
+    private lateinit var strict: MaterialSwitch
     private lateinit var ocr: MaterialSwitch
     private lateinit var jbig2: MaterialSwitch
     private lateinit var engine: RadioGroup
@@ -296,7 +297,8 @@ class SettingsActivity : AppCompatActivity() {
         root.addView(minDpi)
         ocr = MaterialSwitch(this).apply { text = "Check readability with on-device OCR"; isChecked = s.ocrCheck }
         jbig2 = MaterialSwitch(this).apply { text = "Use JBIG2 for B&W pages (lossless, smallest)"; isChecked = s.useJbig2 }
-        root.addView(ocr); root.addView(jbig2)
+        strict = MaterialSwitch(this).apply { text = "Strict size: always reach the target KB, even if the text becomes hard to read"; isChecked = s.strictSize }
+        root.addView(strict); root.addView(ocr); root.addView(jbig2)
         root.addView(Ui.text(this, "Translation engine", bold = true))
         engine = RadioGroup(this)
         listOf("mlkit" to "On-device (Google ML Kit, free, offline after a one-time download)",
@@ -319,6 +321,7 @@ class SettingsActivity : AppCompatActivity() {
         if (checked in ScanMode.entries.indices) s.defaultMode = ScanMode.entries[checked]
         s.minDpi = dpis[minDpi.selectedItemPosition.coerceAtLeast(0)]
         s.ocrCheck = ocr.isChecked
+        s.strictSize = strict.isChecked
         s.useJbig2 = jbig2.isChecked
         engine.findViewById<RadioButton>(engine.checkedRadioButtonId)?.let { s.translateEngine = it.tag as String }
         googleKey.text.toString().trim().takeIf { it.isNotEmpty() }?.let { Keys.put(this, "google", it) }

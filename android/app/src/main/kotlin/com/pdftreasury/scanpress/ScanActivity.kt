@@ -323,7 +323,9 @@ class ScanActivity : ToolActivity() {
         val (uri, where) = saveOutput(out)
         setProgress(1.0, "✅ ${b.pages.size} pages → ${Ui.human(r.size.toLong())} (${r.summary()}). Saved to $where")
         MaterialAlertDialogBuilder(this).setTitle("Your book is ready")
-            .setMessage("${b.pages.size} pages, ${Ui.human(r.size.toLong())}\n$where" + readabilityText())
+            .setMessage("${b.pages.size} pages, ${Ui.human(r.size.toLong())}\n$where" + readabilityText() +
+                (if (r.belowReadable) "\n⚠ Strict size: quality was lowered below the readable level to reach ${r.targetBytes / 1024} KB" +
+                    (if (r.perPageBudget) " per page" else "") + ". Turn off \"Strict size\" in Settings to keep text readable instead." else ""))
             .setPositiveButton("Preview") { _, _ -> previewPdf(out) }
             .setNeutralButton("Share") { _, _ -> Ui.share(this, out) }
             .setNegativeButton("Open") { _, _ -> Ui.open(this, uri, "application/pdf") }.show()
@@ -335,8 +337,10 @@ class ScanActivity : ToolActivity() {
         val opts = mutableListOf("Save anyway (${r.size / 1024} KB)")
         if (b.pages.any { it.mode != ScanMode.BW.name }) opts += "Switch to B&W"
         if (!r.perPageBudget) opts += "Switch to per-page budget"
-        MaterialAlertDialogBuilder(this).setTitle("Smallest readable size is ${r.size / 1024} KB")
-            .setMessage("Target ${r.targetBytes / 1024} KB ${if (r.perPageBudget) "per page" else "total"}. Going smaller would make the text hard to read.$over")
+        val strict = settings.strictSize
+        MaterialAlertDialogBuilder(this).setTitle(if (strict) "Smallest possible size is ${r.size / 1024} KB" else "Smallest readable size is ${r.size / 1024} KB")
+            .setMessage("Target ${r.targetBytes / 1024} KB ${if (r.perPageBudget) "per page" else "total"}. " +
+                (if (strict) "Even at the lowest quality the pages can't get smaller (too many pages for the total)." else "Going smaller would make the text hard to read. Turn on \"Strict size\" in Settings to always reach the target.") + over)
             .setItems(opts.toTypedArray()) { _, i ->
                 when (opts[i].substringBefore(" (")) {
                     "Save anyway" -> finished(r, true)

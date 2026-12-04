@@ -47,6 +47,10 @@ class AppSettings(ctx: Context) {
     var confirmCorners: Boolean
         get() = p.getBoolean("corners", true)
         set(v) = p.edit().putBoolean("corners", v).apply()
+    /** strict size: always meet the target, going below readable quality if needed */
+    var strictSize: Boolean
+        get() = p.getBoolean("strict_size", true)
+        set(v) = p.edit().putBoolean("strict_size", v).apply()
     var useJbig2: Boolean
         get() = p.getBoolean("jbig2", true)
         set(v) = p.edit().putBoolean("jbig2", v).apply()
@@ -79,7 +83,7 @@ class AppSettings(ctx: Context) {
         recent = listOf(Recent(name, uri.toString(), tool, System.currentTimeMillis())) + recent.filter { it.uri != uri.toString() }
     }
 
-    fun compressSettings() = CompressSettings(targetKb = targetKb.toDouble(), minDpi = minDpi, useJbig2 = useJbig2)
+    fun compressSettings() = CompressSettings(targetKb = targetKb.toDouble(), minDpi = minDpi, useJbig2 = useJbig2, strict = strictSize)
 }
 
 /** Local copies of picked/shared files (grants can expire; libraries want files). */
@@ -234,6 +238,9 @@ class PdfBytesRenderer(private val file: File, private val owned: Boolean = fals
     private val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     private val renderer = PdfRenderer(fd)
     val pageCount: Int get() = renderer.pageCount
+
+    @Synchronized
+    fun sizePt(index: Int): Pair<Double, Double> = renderer.openPage(index).use { it.width.toDouble() to it.height.toDouble() }
 
     /** Page as a bitmap, [widthPx] wide (or at [dpi] when widthPx == null). */
     @Synchronized

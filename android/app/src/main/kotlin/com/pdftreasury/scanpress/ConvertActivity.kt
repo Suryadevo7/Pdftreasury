@@ -97,6 +97,7 @@ class ConvertActivity : ToolActivity() {
         val outDir = File(cacheDir, "converted/${System.nanoTime()}").apply { mkdirs() }
         val targetKb = settings.targetKb.toDouble()
         val minDpi = settings.minDpi
+        val strict = settings.strictSize
         run("Converting…", { progress, cancel ->
             todo.mapIndexed { i, f ->
                 runCatching {
@@ -104,7 +105,7 @@ class ConvertActivity : ToolActivity() {
                         { x, m -> progress((i + x) / todo.size, "[${i + 1}/${todo.size}] ${f.name}: $m") }, cancel,
                         postPdf = { pdf, c ->
                             val tmp = File(pdf.parentFile, "small.pdf")
-                            val res = PdfKit.compress(pdf, tmp, targetKb, null, null, minDpi, 40, null, cancel)
+                            val res = PdfKit.compress(pdf, tmp, targetKb, null, null, minDpi, 40, null, cancel, strict)
                             if (tmp.exists() && tmp.length() < pdf.length()) { tmp.copyTo(pdf, overwrite = true); c.note("compressed to ${Ui.human(pdf.length())}" + if (!res.ok) " (over the target)" else "") }
                             tmp.delete()
                         })

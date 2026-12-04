@@ -247,7 +247,7 @@ object PdfKit {
      *     file is still over, quality steps down and the pass repeats.
      */
     private fun compressLarge(src: File, out: File, imagesTotal: Int, notes: MutableList<String>, targetKb: Double?, dpi: Int?, quality: Int?,
-                              minDpi: Int, minQuality: Int, progress: ((Double, String) -> Unit)?, cancel: (() -> Boolean)?): CompressResult {
+                              minDpi: Int, minQuality: Int, progress: ((Double, String) -> Unit)?, cancel: (() -> Boolean)?, strict: Boolean = false): CompressResult {
         fun check() { if (cancel?.invoke() == true) throw CancelledException() }
         val target = targetKb?.let { (it * 1024).toInt() }
         val floor = max(150, minDpi)
@@ -326,7 +326,7 @@ object PdfKit {
         }
         if (target != null) ok = ok && out.length() <= target
         if (target == null && out.length() >= src.length()) { src.copyTo(out, overwrite = true); notes += "the original was already smaller - kept the original" }
-        if (!ok) notes += "smallest readable size is ${out.length() / 1024} KB (images at ${dpis.last()} DPI / JPEG q$minQuality)"
+        if (!ok && !strict) notes += "smallest readable size is ${out.length() / 1024} KB (images at ${dpis.last()} DPI / JPEG q$minQuality)"
         notes += "fonts are not re-subset on Android (the Windows app does that too)"
         progress?.invoke(1.0, "Done")
         return CompressResult(ok, out, src.length(), target, useDpi, useQ, imagesTotal, replaced, notes)
@@ -351,7 +351,56 @@ object PdfKit {
     /** Compress an existing PDF: only images are recompressed (same DPI /
      *  quality search, floor and "smallest readable size" rule as scanning). */
     fun compress(src: File, out: File, targetKb: Double?, dpi: Int?, quality: Int?, minDpi: Int = 150, minQuality: Int = 40,
-                 progress: ((Double, String) -> Unit)? = null, cancel: (() -> Boolean)? = null): CompressResult {
+                 progress: ((Double, String) -> Unit)? = null, cancel: (() -> Boolean)? = null, strict: Boolean = false): CompressResult {
+        val sub: ((Double, String) -> Unit)? = if (!strict) progress else progress?.let { p -> { f, m -> p(0.6 * f, m) } }
+        val r = compressImages(src, out, targetKb, dpi, quality, minDpi, minQuality, sub, cancel, strict)
+        if (!strict || r.ok || targetKb == null) return r
+        // strict size: even the smallest images leave the file too big (text, fonts, drawings):
+        // turn every page into an image and squeeze until it fits
+        val flat = flatten(src, File(out.parentFile, "flat_${out.name}"), targetKb, { f, m -> progress?.invoke(0.6 + 0.4 * f, m) }, cancel)
+        if (flat.ok || flat.size < r.size) {
+            flat.file.copyTo(out, overwrite = true); flat.file.delete()
+            return CompressResult(flat.ok, out, src.length(), flat.targetBytes, flat.dpi, flat.quality, flat.imagesTotal, flat.imagesRecompressed, flat.notes)
+        }
+        flat.file.delete()
+        return r
+    }
+
+    /** Every page rendered and re-encoded as one image (B&W for text pages, gray for
+     *  photo pages), then the strict compressor finds the best quality under the target. */
+    fun flatten(src: File, out: File, targetKb: Double, progress: ((Double, String) -> Unit)?, cancel: (() -> Boolean)?): CompressResult {
+        val photo = photoPages(src)
+        val spill = File(out.parentFile, "spill_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            PdfBytesRenderer(src).use { r ->
+                val pages = (0 until r.pageCount).map { i ->
+                    val size = r.sizePt(i)
+                    object : com.pdftreasury.core.CompressiblePage {
+                        override val mode = if (photo.getOrElse(i) { false }) com.pdftreasury.core.ScanMode.GRAY else com.pdftreasury.core.ScanMode.BW
+                        override val baseDpi = 150.0
+                        override val pageSizePt = size
+                        override fun pixels(dpi: Double): Mat {
+                            val bmp = r.render(i, dpi)
+                            val rgb = Inputs.bitmapToRgb(bmp); bmp.recycle()
+                            val gray = Mat().also { Imgproc.cvtColor(rgb, it, Imgproc.COLOR_RGB2GRAY) }; rgb.release()
+                            if (mode == com.pdftreasury.core.ScanMode.GRAY) return gray
+                            return com.pdftreasury.core.Scanner.binarize(gray, dpi).also { if (it !== gray) gray.release() }
+                        }
+                    }
+                }
+                val settings = com.pdftreasury.core.CompressSettings(targetKb = targetKb, maxDpi = 150, minDpi = 150,
+                    cachePixels = false, spillDir = spill, strict = true)
+                val c = Compressor.compress(pages, settings, progress, cancel, out)
+                val notes = mutableListOf("pages turned into images to reach the size (text is no longer selectable)")
+                if (c.belowReadable) notes += "⚠ squeezed below readable quality to meet the size (${c.summary()}) - text may be hard to read"
+                if (!c.ok) notes += "this is the smallest possible: ${out.length() / 1024} KB"
+                return CompressResult(c.ok, out, src.length(), settings.targetBytes, c.lossyDpi ?: c.bwDpi, c.quality, pages.size, pages.size, notes)
+            }
+        } finally { spill.deleteRecursively() }
+    }
+
+    private fun compressImages(src: File, out: File, targetKb: Double?, dpi: Int?, quality: Int?, minDpi: Int, minQuality: Int,
+                 progress: ((Double, String) -> Unit)?, cancel: (() -> Boolean)?, strict: Boolean): CompressResult {
         fun check() { if (cancel?.invoke() == true) throw CancelledException() }
         val notes = mutableListOf("text, vector graphics and fonts kept as they are")
         progress?.invoke(0.05, "Finding images")
@@ -367,7 +416,7 @@ object PdfKit {
             val megapixels = candidates.sumOf { it.image.width.toDouble() * it.image.height } / 1e6
             if (candidates.size > 24 || megapixels > 40) {
                 notes += "large PDF: ${candidates.size} images, ${megapixels.toInt()} MP - processed one image at a time"
-                return compressLarge(src, out, found.size, notes, targetKb, dpi, quality, minDpi, minQuality, progress, cancel)
+                return compressLarge(src, out, found.size, notes, targetKb, dpi, quality, minDpi, minQuality, progress, cancel, strict)
             }
             // remember each image exactly as it was, before anything changes
             data class Orig(val raw: ByteArray, val items: Map<COSName, com.tom_roush.pdfbox.cos.COSBase?>)
@@ -403,6 +452,15 @@ object PdfKit {
                     fixed + bytesAt(d, q) <= target * 0.98
                 }
                 if (best == null) { ok = false; useDpi = dpis.last(); useQ = minQuality } else { useDpi = best.first; useQ = best.second }
+                if (best == null && strict) {
+                    // below the readable floor, images only (text stays selectable)
+                    val steps = com.pdftreasury.core.CompressSettings(minDpi = floor, minQuality = minQuality).strictSteps()
+                    val k = Compressor.firstTrue(steps.size) { fixed + bytesAt(steps[it].first, steps[it].second) <= target * 0.98 }
+                    if (k != null) {
+                        ok = true; useDpi = steps[k].first; useQ = steps[k].second
+                        notes += "⚠ images squeezed below readable quality ($useDpi DPI, JPEG q$useQ) to meet the size"
+                    }
+                }
             }
             var replaced = 0
             fun write(d: Int?, q: Int?) {
@@ -429,12 +487,13 @@ object PdfKit {
             progress?.invoke(0.9, "Writing the PDF")
             write(useDpi, useQ)
             if (ok && target != null) {
-                while (out.length() > target && useQ != null && useQ > minQuality) { useQ = max(minQuality, useQ - 5); write(useDpi, useQ) }
+                val qFloor = if (useQ != null && useQ < minQuality) 5 else minQuality
+                while (out.length() > target && useQ != null && useQ > qFloor) { useQ = max(qFloor, useQ - 5); write(useDpi, useQ) }
                 ok = out.length() <= target
             }
             px.forEach { it?.release() }
             if (target == null && out.length() >= src.length()) { src.copyTo(out, overwrite = true); notes += "the original was already smaller - kept the original" }
-            if (!ok) notes += "smallest readable size is ${out.length() / 1024} KB (images at ${dpis.last()} DPI / JPEG q$minQuality)"
+            if (!ok && !strict) notes += "smallest readable size is ${out.length() / 1024} KB (images at ${dpis.last()} DPI / JPEG q$minQuality)"
             notes += "fonts are not re-subset on Android (the Windows app does that too)"
             progress?.invoke(1.0, "Done")
             return CompressResult(ok, out, src.length(), target, useDpi, useQ, found.size, replaced, notes)
