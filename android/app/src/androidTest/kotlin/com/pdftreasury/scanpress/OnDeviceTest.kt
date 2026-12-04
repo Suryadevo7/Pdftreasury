@@ -61,6 +61,11 @@ class OnDeviceTest {
         Session.settings.useJbig2 = true
         Session.settings.defaultMode = ScanMode.BW
         Session.settings.translateEngine = "mlkit"
+        // no permission dialog covering the screens under test
+        if (android.os.Build.VERSION.SDK_INT >= 33) runCatching {
+            InstrumentationRegistry.getInstrumentation().uiAutomation
+                .grantRuntimePermission(ctx.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     // ---- sample generators ----------------------------------------------------
@@ -103,8 +108,8 @@ class OnDeviceTest {
         return Uri.fromFile(f)
     }
 
-    private fun noisePhoto(w: Int, h: Int): Bitmap {
-        val r = Random(7)
+    private fun noisePhoto(w: Int, h: Int, seed: Long = 7): Bitmap {
+        val r = Random(seed)
         val px = IntArray(w * h)
         for (i in px.indices) {
             val x = i % w; val y = i / w
@@ -471,15 +476,17 @@ class OnDeviceTest {
         assertTrue(Book.open(ctx, book.id).pages.none { it.stale })
         // and it saves by streaming
         val (uri, _) = Output.saveFile(ctx, r.file!!, "big_test.pdf")
-        val n = ctx.contentResolver.openInputStream(uri)!!.use { it.skip(Long.MAX_VALUE) }
+        val buf = ByteArray(256 * 1024)
+        var n = 0L
+        ctx.contentResolver.openInputStream(uri)!!.use { while (true) { val k = it.read(buf); if (k < 0) break; n += k } }
         assertEquals(r.file!!.length(), n)
     }
 
     @Test fun t13_compressPdfWithManyImages() {
         // 30 photo pages -> the large-PDF path (one image in memory at a time)
         val doc = PdfDocument()
-        val img = noisePhoto(1400, 1800)
         for (i in 1..30) {
+            val img = noisePhoto(900, 1200, i.toLong())   // distinct images (PdfDocument shares identical bitmaps)
             val page = doc.startPage(PdfDocument.PageInfo.Builder(612, 792, i).create())
             page.canvas.drawBitmap(img, null, android.graphics.RectF(36f, 36f, 576f, 756f), null)
             page.canvas.drawText("photo page $i", 40f, 30f, Paint())
